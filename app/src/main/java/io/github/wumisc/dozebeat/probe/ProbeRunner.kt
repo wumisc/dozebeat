@@ -51,6 +51,14 @@ object ProbeRunner {
             hostPackages = scanHostPackages(context),
             root = scanRoot(),
             hookEvents = readHookEvents(context),
+            selfCheck = ProbeReport.SelfCheck(
+                lsposedActive = io.github.wumisc.dozebeat.ModuleStatus.active,
+                note = if (io.github.wumisc.dozebeat.ModuleStatus.active) {
+                    "LSPosed 已加载本模块；若 hookEvents 仍为空，检查作用域是否勾选 SystemUI / com.miui.aod"
+                } else {
+                    "模块未激活：LSPosed 未启用或未勾选 DozeBeat 自身，hookEvents 为 0 属正常"
+                },
+            ),
         )
 
         val file = File(context.filesDir, PROBE_FILE)
@@ -123,18 +131,43 @@ object ProbeRunner {
         if (su == null || !RootBridge.available()) {
             return ProbeReport.RootInfo(false, null, emptyList(), emptyList())
         }
-        val windowLines = RootBridge.run("dumpsys window windows")
-        val powerLines = RootBridge.run("dumpsys power")
+
+        val diagnostics = mutableListOf<String>()
+        fun probe(cmd: String, cap: Long = 12_000): String {
+            val r = RootBridge.run(cmd, timeoutMs = cap)
+            diagnostics += "$cmd → ok=${r.ok} len=${r.output.length}"
+            return r.output
+        }
+
+        // 窗口：HyperOS 上 dumpsys window windows 可能被限制，再退一档查 displays / activity
+        val windowText = probe("dumpsys window windows") +
+            probe("dumpsys window displays") +
+            probe("dumpsys activity activities | grep -i -E 'doze|aod|dream'")
+        val powerText = probe("dumpsys power") +
+            probe("dumpsys deviceidle")
+
+        // AOD 设置键自动发现：不猜键名，直接把真实的键列出来
+        val settingsText = buildString {
+            append(probe("settings list secure"))
+            append(probe("settings list system"))
+            append(probe("settings list global"))
+        }
+
         return ProbeReport.RootInfo(
             available = true,
             suPath = su,
-            windowDumpLines = filterLines(windowLines.output, WINDOW_KEYWORDS, 60),
-            powerDumpLines = filterLines(powerLines.output, POWER_KEYWORDS, 30),
+            windowDumpLines = filterLines(windowText, WINDOW_KEYWORDS, 60),
+            powerDumpLines = filterLines(powerText, POWER_KEYWORDS, 30),
+            settingsScanLines = filterLines(settingsText, SETTINGS_KEYWORDS, 80),
+            diagnostics = diagnostics,
         )
     }
 
     private val WINDOW_KEYWORDS = listOf("doze", "aod", "dream", "alwayson", "miui.aod")
     private val POWER_KEYWORDS = listOf("doze", "wakefulness", "mScreenOff", "dream")
+    private val SETTINGS_KEYWORDS = listOf(
+        "aod", "doze", "always_on", "alwayson", "keyguard_clock", "screensaver", "dream", "pulse",
+    )
 
     private fun filterLines(text: String, keywords: List<String>, cap: Int): List<String> =
         text.lineSequence()

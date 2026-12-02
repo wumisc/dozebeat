@@ -140,6 +140,9 @@ private fun ProbeApp() {
                                     .joinToString { "${it.packageName}(${it.versionName})" }
                                     .ifEmpty { "未发现独立宿主" })
                                 appendLine("root：${if (r.root.available) "可用" else "不可用（不影响注入主路径）"}")
+                                appendLine("模块自检：${if (r.selfCheck.lsposedActive) "已激活" else "未激活（hook 为 0 属正常）"}")
+                                appendLine("AOD 键扫描：${r.root.settingsScanLines.size} 行（root 可用时）")
+                                r.root.settingsScanLines.take(12).forEach { appendLine("  $it") }
                                 appendLine("hook 事件：${r.hookEvents.size} 条")
                                 appendLine("已写入：${outcome.file.absolutePath}")
                                 outcome.downloadCopy?.let { appendLine("副本：$it") }
@@ -236,8 +239,13 @@ private fun EvidencePage(events: List<ProbeReport.HookEvent>, timeFmt: SimpleDat
         Text("hook 证据（${events.size} 条，2 秒自动刷新）", fontSize = 18.sp, color = Color.White)
         if (events.isEmpty()) {
             Text(
-                "暂无事件。请在 LSPosed 中启用模块并勾选作用域" +
-                    "（SystemUI / com.miui.aod），重启手机后息屏测试。",
+                if (!ModuleStatus.active) {
+                    "暂无事件，且模块未激活。先在 LSPosed 启用 DozeBeat、勾选自身与 " +
+                        "SystemUI / 万象息屏，重启后再息屏测试。"
+                } else {
+                    "模块已激活但没有事件：确认作用域是否包含 SystemUI / com.miui.aod，" +
+                        "并重启手机让 SystemUI 重新加载模块。"
+                },
                 fontSize = 13.sp,
                 color = Color(0xFF9E9E9E),
             )

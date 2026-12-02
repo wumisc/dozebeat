@@ -15,6 +15,7 @@ data class ProbeReport(
     val hostPackages: List<HostPackage>,
     val root: RootInfo,
     val hookEvents: List<HookEvent>,
+    val selfCheck: SelfCheck,
 ) {
     data class DeviceInfo(
         val manufacturer: String,
@@ -52,6 +53,16 @@ data class ProbeReport(
         val suPath: String?,
         val windowDumpLines: List<String>,
         val powerDumpLines: List<String>,
+        /** root 扫描到的真实 AOD 设置键（各 namespace 过滤后） */
+        val settingsScanLines: List<String> = emptyList(),
+        /** 每条 root 命令的执行情况，便于判断是"没命中"还是"命令失败" */
+        val diagnostics: List<String> = emptyList(),
+    )
+
+    /** 模块自检：hookEvents 为 0 时先看这里 */
+    data class SelfCheck(
+        val lsposedActive: Boolean,
+        val note: String,
     )
 
     /** hook 侧（SystemUI / AOD 进程）广播回来的事件 */
@@ -113,6 +124,14 @@ data class ProbeReport(
                     if (root.suPath != null) str("suPath", root.suPath) else rawNull("suPath")
                     strArr("windowDumpLines", root.windowDumpLines)
                     strArr("powerDumpLines", root.powerDumpLines)
+                    strArr("settingsScanLines", root.settingsScanLines)
+                    strArr("diagnostics", root.diagnostics)
+                }
+            }
+            field("selfCheck") {
+                obj {
+                    bool("lsposedActive", selfCheck.lsposedActive)
+                    str("note", selfCheck.note)
                 }
             }
             arr("hookEvents") {

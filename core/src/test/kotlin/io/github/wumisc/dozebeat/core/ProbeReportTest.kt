@@ -23,6 +23,7 @@ class ProbeReportTest {
         ),
         root = ProbeReport.RootInfo(true, "/system/bin/su", listOf("Window #3 DozeWindow"), emptyList()),
         hookEvents = listOf(ProbeReport.HookEvent(1733100000123L, "com.android.systemui", "attach", "root=DecorView")),
+        selfCheck = ProbeReport.SelfCheck(true, "已加载"),
     )
 
     @Test

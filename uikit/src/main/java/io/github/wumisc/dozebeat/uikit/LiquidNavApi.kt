@@ -4,6 +4,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -161,6 +164,9 @@ fun LiquidNavHost(
 ) {
     if (state.pages.isEmpty()) return
     val items = state.pages.map { NavItem(it.icon, it.label) }
+    // 全面屏手势 / 三键导航都从系统 inset 取，不让宿主自己算高度；
+    // 页面内容统一避开状态栏，避免顶到时间/信号栏下面。
+    // 页面内容避开状态栏；导航条避开手势/三键区域，由各自根布局的 navigationBarsPadding 负责。
 
     // 玻璃物理依赖 AGSL / RenderEffect（API 33+）。低版本直接走降级条，
     // 不加载 backdrop 路径，避免旧机上类验证/运行时崩溃。
@@ -173,12 +179,12 @@ fun LiquidNavHost(
         is LiquidNavSkin.Aurora -> AuroraGlassPagerNavBar(
             items = items,
             state = state.pager,
-            modifier = modifier,
+            modifier = modifier.navigationBarsPadding(),
             palette = skin.palette,
             pulse = skin.pulse,
             navBottomPadding = navBottomPadding,
             labels = skin.labels,
-            page = page,
+            page = { index -> StatusBarSafe { page(index) } },
         )
 
         else -> {
@@ -236,7 +242,7 @@ private fun PlainPagerShell(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = navBottomPadding + style.barHeight + 24.dp),
             ) { index ->
-                page(index)
+                StatusBarSafe { page(index) }
             }
         }
         LiquidGlassNavBar(
@@ -250,6 +256,7 @@ private fun PlainPagerShell(
             style = style,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
                 .padding(bottom = navBottomPadding)
                 .fillMaxWidth(0.9f),
         )
@@ -274,10 +281,11 @@ private fun FallbackPagerShell(
             state = state.pager,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = navBottomPadding + 88.dp),
-        ) { index -> page(index) }
+        ) { index -> StatusBarSafe { page(index) } }
         androidx.compose.foundation.layout.Row(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
                 .padding(bottom = navBottomPadding)
                 .fillMaxWidth()
                 .padding(horizontal = 18.dp)
@@ -305,4 +313,14 @@ private fun FallbackPagerShell(
             }
         }
     }
+}
+
+/** 页面内容的统一安全区：避开状态栏（刘海 / 挖孔 / 胶囊都吃这一层 inset）。 */
+@Composable
+private fun StatusBarSafe(content: @Composable () -> Unit) {
+    androidx.compose.foundation.layout.Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+    ) { content() }
 }
