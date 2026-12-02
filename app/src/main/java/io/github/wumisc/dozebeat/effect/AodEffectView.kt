@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 15
+        const val BUILD_TAG = 16
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -81,6 +81,13 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isDither = true }
+    // 分三档透明度批量 drawPoints：672 个圆点从 672 次绘制降到 3 次，AOD 合成压力小一个量级
+    private val batchHi = Paint(Paint.ANTI_ALIAS_FLAG).apply { isDither = true }
+    private val batchMid = Paint(Paint.ANTI_ALIAS_FLAG).apply { isDither = true }
+    private val batchLow = Paint(Paint.ANTI_ALIAS_FLAG).apply { isDither = true }
+    private val ptsHi = FloatArray(4096)
+    private val ptsMid = FloatArray(4096)
+    private val ptsLow = FloatArray(4096)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textAlign = Paint.Align.CENTER
@@ -138,6 +145,19 @@ class AodEffectView @JvmOverloads constructor(
     private var burnOffsetY = 0f
     private var lastBurnShift = 0L
     private var autoBurstUsed = false
+
+    private var lastFrameAt = 0L
+    private val frameCallback = object : android.view.Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!running) return
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastFrameAt >= FRAME_MS) {
+                lastFrameAt = now
+                invalidate()
+            }
+            android.view.Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -223,7 +243,16 @@ class AodEffectView @JvmOverloads constructor(
     private fun ensureTicker() {
         if (running) return
         running = true
-        postDelayed(ticker, FRAME_MS)
+        lastFrameAt = 0L
+        try {
+            android.view.Choreographer.getInstance().postFrameCallback(frameCallback)
+        } catch (_: Throwable) {
+            postDelayed(ticker, FRAME_MS)
+        }
+        // 兜底：AOD 弱刷新时 Choreographer 可能被挂起，5 秒没帧就改用定时器驱动
+        postDelayed({
+            if (running && lastFrameAt == 0L) postDelayed(ticker, FRAME_MS)
+        }, 5000L)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -235,7 +264,18 @@ class AodEffectView @JvmOverloads constructor(
         }
     }
 
+    private var frameCount = 0
+    private var frameWindowStart = 0L
+
     override fun onDraw(canvas: Canvas) {
+        val nowStats = SystemClock.elapsedRealtime()
+        if (frameWindowStart == 0L) frameWindowStart = nowStats
+        frameCount++
+        if (nowStats - frameWindowStart > 5000L) {
+            emitTrace("fps=" + frameCount + " in " + (nowStats - frameWindowStart) + "ms")
+            frameCount = 0
+            frameWindowStart = nowStats
+        }
         // 首帧 buffer 未初始化时，HyperOS 合层偶尔会露出默认清屏色，先强制清透明
         canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
         if (particles.isEmpty() && width > 0 && height > 0) buildParticles()
@@ -265,6 +305,9 @@ class AodEffectView @JvmOverloads constructor(
         val holdEnd = morphEnd + HOLD_MS
         val orbitEnd = holdEnd + ORBIT_IN_MS
 
+        var cntHi = 0
+        var cntMid = 0
+        var cntLow = 0
         particles.forEach { p ->
             val starX = p.sx * w + sin(t / 2400f + p.phase) * 14f
             val starY = p.sy * h + cos(t / 2100f + p.phase) * 10f
@@ -316,11 +359,32 @@ class AodEffectView @JvmOverloads constructor(
                 }
             }
 
-            dotPaint.color = color
-            dotPaint.alpha = alpha
-            canvas.drawCircle(x, y, r, dotPaint)
+            val idx = when {
+                alpha >= 200 -> 0
+                alpha >= 120 -> 1
+                else -> 2
+            }
+            val arr = if (idx == 0) ptsHi else if (idx == 1) ptsMid else ptsLow
+            val at = (if (idx == 0) cntHi else if (idx == 1) cntMid else cntLow) * 2
+            if (at + 1 < arr.size) {
+                arr[at] = x
+                arr[at + 1] = y
+                if (idx == 0) cntHi++ else if (idx == 1) cntMid++ else cntLow++
+            }
 
         }
+
+        val stroke = 4.2f
+        for ((paint, a) in listOf(batchHi to 235, batchMid to 155, batchLow to 70)) {
+            paint.color = color
+            paint.alpha = a
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeWidth = stroke
+        }
+        if (cntHi > 0) canvas.drawPoints(ptsHi, 0, cntHi * 2, batchHi)
+        if (cntMid > 0) canvas.drawPoints(ptsMid, 0, cntMid * 2, batchMid)
+        if (cntLow > 0) canvas.drawPoints(ptsLow, 0, cntLow * 2, batchLow)
 
         drawClock(canvas, w, h, now)
         drawSignature(canvas, w, h)
@@ -378,14 +442,44 @@ class AodEffectView @JvmOverloads constructor(
         }
     }
 
-    /** 个性签名：小号、偏暗、固定在文字下方，不抢主视觉 */
+    /**
+     * 个性签名：跟着主文字一起"长出来"。
+     * 逐字浮现（每字 120ms）+ 一层放大 1.6px 的低透明光晕，和粒子同色，
+     * 不做成静态的一行字。
+     */
     private fun drawSignature(canvas: Canvas, w: Float, h: Float) {
         if (signature.isBlank()) return
-        infoPaint.color = color
-        infoPaint.alpha = 135
-        infoPaint.textSize = h * 0.022f
+        val body = signature.take(40)
+        val t = SystemClock.elapsedRealtime() - animStart
+        // 主文字聚合成形之后才开始写签名
+        val startAt = STAR_MS + MORPH_MS * 0.8f
+        val shown = (((t - startAt) / 120L).toInt()).coerceIn(0, body.length)
+        if (shown <= 0) return
+        val partial = body.substring(0, shown)
+        val size = h * 0.022f
+        val y = h * 0.655f + sin(t / 900f) * 1.2f
         infoPaint.typeface = Typeface.create("sans-serif-light", Typeface.ITALIC)
-        canvas.drawText(signature.take(40), w / 2f, h * 0.655f, infoPaint)
+        infoPaint.textSize = size
+
+        // 光晕
+        infoPaint.color = color
+        infoPaint.alpha = 45
+        infoPaint.textSize = size + 1.6f
+        canvas.drawText(partial, w / 2f, y, infoPaint)
+
+        // 实体
+        infoPaint.textSize = size
+        infoPaint.alpha = 150
+        canvas.drawText(partial, w / 2f, y, infoPaint)
+
+        // 光标：最后一个字后面闪一个小方块，像正在输入
+        if (shown < body.length && (t / 500) % 2 == 0L) {
+            val tw = infoPaint.measureText(partial)
+            canvas.drawRect(
+                w / 2f + tw / 2f + 6f, y - size * 0.9f,
+                w / 2f + tw / 2f + 6f + size * 0.42f, y + size * 0.1f, infoPaint,
+            )
+        }
         infoPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
 
