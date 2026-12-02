@@ -398,6 +398,7 @@ public final class AodProbeHook {
                     "WindowManagerGlobal add/remove methods=" + hooked + " (api102)");
             HookReport.report(appContext(cl), pkg, "hook_installed",
                     "WindowManagerGlobal methods=" + hooked);
+            startRootHeartbeat(appContext(cl));
         } catch (Throwable t) {
             HookReport.log(module, "hook_skip", "WindowManagerGlobal: " + t);
             HookReport.report(appContext(cl), pkg, "hook_skip", "WindowManagerGlobal: " + t);
@@ -493,6 +494,52 @@ public final class AodProbeHook {
      * 绝大多数情况下它复用了启动时就创建好的全屏容器（NotificationShade / Keyguard 容器）。
      * 这里把候选根视图的类名、尺寸全部回报，能挂就挂，挂不上也能从日志看出该挂哪个。
      */
+    private static volatile String sLastScanSig = "";
+
+    /** 心跳扫描：不依赖广播，保证一定拿到根视图列表（广播在部分 HyperOS 上收不到） */
+    private static void startRootHeartbeat(final Context ctx) {
+        final Handler h = new Handler(Looper.getMainLooper());
+        h.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    scanExistingRootsQuiet(ctx);
+                } catch (Throwable ignored) {
+                }
+                h.postDelayed(this, 10000L);
+            }
+        }, 1500L);
+    }
+
+    /** 扫描但不重复上报：根视图集合没变化就不写事件，避免刷爆日志 */
+    private static void scanExistingRootsQuiet(Context ctx) {
+        try {
+            String sig = rootSignature();
+            if (sig.equals(sLastScanSig)) return;
+            sLastScanSig = sig;
+            scanExistingRoots(ctx);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<View> currentRoots() throws Throwable {
+        Class<?> wmgClass = Class.forName("android.view.WindowManagerGlobal");
+        Object wmg = wmgClass.getMethod("getInstance").invoke(null);
+        Field viewsField = wmgClass.getDeclaredField("mViews");
+        viewsField.setAccessible(true);
+        return new ArrayList<>((List<View>) viewsField.get(wmg));
+    }
+
+    private static String rootSignature() throws Throwable {
+        StringBuilder sb = new StringBuilder();
+        for (View v : currentRoots()) {
+            sb.append(v.getClass().getName()).append(':')
+              .append(v.getWidth()).append('x').append(v.getHeight()).append(';');
+        }
+        return sb.toString();
+    }
+
     private static void scanExistingRoots(Context ctx) {
         try {
             long now = System.currentTimeMillis();
@@ -568,6 +615,8 @@ public final class AodProbeHook {
                 public void onReceive(Context c, Intent intent) {
                     sScreenOff = Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
                     sScreenStateKnown = true;
+                    HookReport.report(c, sPkg, "screen_state",
+                            intent.getAction() + " screenOff=" + sScreenOff);
                     for (WeakReference<View> ref : LAYERS) {
                         applyVisibility(ref.get());
                     }
@@ -577,6 +626,8 @@ public final class AodProbeHook {
                     }
                 }
             }, screenFilter);
+            receiverRegistered = true;
+            HookReport.report(ctx, sPkg, "screen_receiver", "registered");
             IntentFilter filter = new IntentFilter(CONFIG_ACTION);
             filter.addAction(HIDE_ACTION);
             ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {

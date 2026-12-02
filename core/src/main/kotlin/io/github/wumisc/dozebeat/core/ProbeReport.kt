@@ -61,6 +61,8 @@ data class ProbeReport(
         val hostLogLines: List<String> = emptyList(),
         /** 宿主进程是否在跑（pidof 结果），判断"没注入"还是"进程没起" */
         val hostPids: List<String> = emptyList(),
+        /** 息屏期间抓的 SurfaceFlinger 图层/窗口快照：确认 AOD 到底由谁绘制 */
+        val offScreenSnapshot: List<String> = emptyList(),
     )
 
     /** 模块自检：hookEvents 为 0 时先看这里 */
@@ -138,6 +140,7 @@ data class ProbeReport(
                     strArr("diagnostics", root.diagnostics)
                     strArr("hostLogLines", root.hostLogLines)
                     strArr("hostPids", root.hostPids)
+                    strArr("offScreenSnapshot", root.offScreenSnapshot)
                 }
             }
             field("selfCheck") {

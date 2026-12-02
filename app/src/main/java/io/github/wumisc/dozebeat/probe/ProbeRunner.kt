@@ -178,6 +178,7 @@ object ProbeRunner {
                 .map { it.trim().take(300) }
                 .toList()
                 .takeLast(40),
+            offScreenSnapshot = io.github.wumisc.dozebeat.rootbridge.RootBridge.readOffSnapshot(),
             hostPids = pidText.lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }

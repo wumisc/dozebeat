@@ -332,8 +332,23 @@ private fun ProbePage(
             }
         }
 
+        val appCtx = LocalContext.current
         Button(enabled = !running, modifier = Modifier.fillMaxWidth(), onClick = onRun) {
             Text(if (running) "探针运行中…" else "运行探针（生成 probe.json）")
+        }
+
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                val r = io.github.wumisc.dozebeat.rootbridge.RootBridge.scheduleOffSnapshot(8)
+                Toast.makeText(
+                    appCtx,
+                    if (r.ok) "8 秒后抓取，请立刻息屏并停 10 秒" else "root 不可用：${r.output.take(40)}",
+                    Toast.LENGTH_LONG,
+                ).show()
+            },
+        ) {
+            Text("息屏采样（8 秒后抓 SurfaceFlinger 图层）")
         }
 
         if (bridge.connected && injected.isEmpty()) {
