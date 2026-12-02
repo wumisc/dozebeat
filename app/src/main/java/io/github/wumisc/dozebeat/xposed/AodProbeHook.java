@@ -671,6 +671,17 @@ public final class AodProbeHook {
 
             for (View v : new ArrayList<>(roots)) {
                 if (!(v instanceof ViewGroup)) continue;
+                // 有些系统窗口（如 wmshell.splashscreen）的 View 树创建在别的线程，
+                // 从主线程读尺寸/可见性会抛 CalledFromWrongThreadException。
+                // 只处理属于主线程 ViewRootImpl 的根视图。
+                try {
+                    Handler h = v.getHandler();
+                    if (h == null || h.getLooper().getThread() != Looper.getMainLooper().getThread()) {
+                        continue;
+                    }
+                } catch (Throwable ignored) {
+                    continue;
+                }
                 ViewGroup root = (ViewGroup) v;
                 int w = root.getWidth();
                 int h = root.getHeight();
