@@ -16,6 +16,8 @@ data class EffectSettings(
     val color: Int = 0xFF00E5FF.toInt(),
     val density: Int = 600,
     val enabled: Boolean = true,
+    /** 每次息屏进入 AOD 都自动爆一次，便于验证，不用手动点 */
+    val aodBurst: Boolean = false,
 ) {
     fun toBundle(): Bundle = Bundle().apply {
         putString(KEY_MODE, mode)
@@ -24,6 +26,7 @@ data class EffectSettings(
         putInt(KEY_COLOR, color)
         putInt(KEY_DENSITY, density)
         putBoolean(KEY_ENABLED, enabled)
+        putBoolean(KEY_AOD_BURST, aodBurst)
     }
 
     companion object {
@@ -37,6 +40,7 @@ data class EffectSettings(
         const val KEY_COLOR = "color"
         const val KEY_DENSITY = "density"
         const val KEY_ENABLED = "enabled"
+        const val KEY_AOD_BURST = "aodBurst"
 
         private const val PREF = "effect"
 
@@ -49,6 +53,7 @@ data class EffectSettings(
                 color = p.getInt(KEY_COLOR, 0xFF00E5FF.toInt()),
                 density = p.getInt(KEY_DENSITY, 600),
                 enabled = p.getBoolean(KEY_ENABLED, true),
+                aodBurst = p.getBoolean(KEY_AOD_BURST, false),
             )
         }
 
@@ -60,6 +65,7 @@ data class EffectSettings(
                 .putInt(KEY_COLOR, s.color)
                 .putInt(KEY_DENSITY, s.density)
                 .putBoolean(KEY_ENABLED, s.enabled)
+                .putBoolean(KEY_AOD_BURST, s.aodBurst)
                 .apply()
         }
     }

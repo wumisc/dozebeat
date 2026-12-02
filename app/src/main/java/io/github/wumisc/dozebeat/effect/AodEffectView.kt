@@ -38,7 +38,7 @@ class AodEffectView @JvmOverloads constructor(
         private const val GATHER_MS = 1200L
         private const val HOLD_MS = 4200L
         private const val RELEASE_MS = 1800L
-        private const val BURST_MS = 1100L
+        private const val BURST_MS = 1600L
     }
 
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isDither = true }
@@ -80,6 +80,12 @@ class AodEffectView @JvmOverloads constructor(
     private var burnOffsetY = 0f
     private var lastBurnShift = 0L
 
+    // 高潮的"待发"状态：App 按钮是在亮屏时按的，此时粒子层是 GONE，
+    // 直接爆会在看不见的时候放完。先挂起，等层真正可见（进入 AOD）再爆。
+    private var pendingBurst = false
+    private var aodBurst = false
+    private var autoBurstUsed = false
+
     private val ticker = object : Runnable {
         override fun run() {
             if (!running) return
@@ -102,6 +108,7 @@ class AodEffectView @JvmOverloads constructor(
         text = settings.text.ifBlank { "DozeBeat" }
         color = settings.color
         density = settings.density.coerceIn(200, 1400)
+        aodBurst = settings.aodBurst
         dotPaint.color = color
         ringPaint.color = color
         if (modeChanged || settings.text != builtText || settings.density != builtDensity) {
@@ -112,10 +119,24 @@ class AodEffectView @JvmOverloads constructor(
         invalidate()
     }
 
-    /** 高潮：字心向外爆开，再自动回到聚合状态 */
+    /**
+     * 高潮：字心向外爆开，再自动回到聚合状态。
+     *
+     * 不可见时挂起，等进入 AOD 的第一帧再爆 —— 否则"按了没反应"。
+     */
     fun burst() {
+        pendingBurst = true
+        if (isShown && visibility == VISIBLE && windowVisibility == VISIBLE) {
+            startBurst()
+        } else {
+            invalidate()
+        }
+    }
+
+    private fun startBurst() {
+        pendingBurst = false
         burstAt = SystemClock.elapsedRealtime()
-        animStart = SystemClock.elapsedRealtime()
+        animStart = burstAt
         ensureTicker()
         invalidate()
     }
@@ -134,7 +155,27 @@ class AodEffectView @JvmOverloads constructor(
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE) ensureTicker() else {
+        if (visibility == VISIBLE) {
+            ensureTicker()
+            when {
+                pendingBurst -> startBurst()
+                aodBurst && !autoBurstUsed -> {
+                    autoBurstUsed = true
+                    postDelayed({ if (isShown) startBurst() }, 900L)
+                }
+            }
+        } else {
+            running = false
+            removeCallbacks(ticker)
+        }
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) {
+            ensureTicker()
+            if (pendingBurst) startBurst()
+        } else {
             running = false
             removeCallbacks(ticker)
         }
@@ -157,6 +198,8 @@ class AodEffectView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         val now = SystemClock.elapsedRealtime()
+        // 兜底：某些宿主不会发 visibility 回调，可见后的第一帧自己补爆
+        if (pendingBurst && isShown && windowVisibility == VISIBLE && alpha > 0f) startBurst()
         if (particles.isEmpty() && width > 0 && height > 0) buildParticles()
         if (particles.isEmpty()) return
 
@@ -210,9 +253,9 @@ class AodEffectView @JvmOverloads constructor(
             } else if (local < phaseHoldEnd) {
                 // 呼吸：整体做正弦缩放，单粒子加一点相位噪声
                 val ht = (local - GATHER_MS).toFloat()
-                val breath = sin(ht / 900f + p.delay % 7) * 0.8f
+                val breath = sin(ht / 900f + p.delay % 7) * 0.35f
                 x = tx + breath
-                y = ty + sin(ht / 1100f + p.angle) * 0.8f
+                y = ty + sin(ht / 1100f + p.angle) * 0.35f
                 alpha = 235 + (sin(ht / 700f) * 20f).toInt()
                 r = p.radius
             } else if (local < cycle) {
@@ -257,8 +300,13 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     /**
-     * 文字 → 目标点：画一次离屏 Bitmap，按 2px 网格扫 alpha，
-     * 超过密度上限时随机丢点（保持字形分布，不做顺序截断）。
+     * 文字 → 目标点。
+     *
+     * 关键不是"采多少点"，而是"点要连成笔画"：
+     *  - 字号先按字数缩放，再按实测宽度回缩，保证整行完整落在层里；
+     *  - 网格步长从 1px 递增，直到点数落进 [density, density*1.6]，
+     *    取整段采样点而不是随机抽样 —— 随机抽样会把笔画打散成一团噪点；
+     *  - 半径跟随步长（step*0.9），相邻点略有重叠，低密度下也看得出字形。
      */
     private fun buildParticles() {
         builtWidth = width
@@ -271,15 +319,13 @@ class AodEffectView @JvmOverloads constructor(
         val h = height
         if (w <= 0 || h <= 0) return
 
-        val maxTextW = w * 0.86f
-        var textSize = min(h * 0.34f, (maxTextW / max(1, text.length)) * 1.9f)
-        textSize = max(textSize, h * 0.08f)
-        textPaint.textSize = textSize
-        var measured = textPaint.measureText(text)
-        if (measured > maxTextW) {
-            textSize *= maxTextW / measured
-            textPaint.textSize = textSize
-            measured = textPaint.measureText(text)
+        val maxTextW = w * 0.88f
+        var size = min(maxTextW / (text.length.coerceAtLeast(1) * 1.02f), h * 0.42f)
+        textPaint.textSize = size
+        var guard = 0
+        while (textPaint.measureText(text) > maxTextW && guard++ < 12) {
+            size *= 0.92f
+            textPaint.textSize = size
         }
 
         val bmp = try {
@@ -292,24 +338,23 @@ class AodEffectView @JvmOverloads constructor(
         val baseline = h / 2f - (textPaint.ascent() + textPaint.descent()) / 2f
         c.drawText(text, w / 2f, baseline, textPaint)
 
-        val grid = 2
-        val points = ArrayList<Pair<Float, Float>>(density * 2)
-        val row = IntArray(w)
-        for (y in 0 until h step grid) {
-            bmp.getPixels(row, 0, w, 0, y, w, 1)
-            for (x in 0 until w step grid) {
-                val px = row[x]
-                val lum = ((px shr 16 and 0xFF) + (px shr 8 and 0xFF) + (px and 0xFF)) / 3
-                if (lum > 40) points.add(x.toFloat() / w to y.toFloat() / h)
-            }
+        var grid = 1
+        var chosen: List<Pair<Float, Float>> = emptyList()
+        while (grid <= 8) {
+            val pts = sample(bmp, w, h, grid)
+            chosen = pts
+            if (pts.size <= density * 1.5f) break
+            grid++
         }
         bmp.recycle()
 
-        if (points.isEmpty()) return
-        val picked = if (points.size <= density) points else {
-            val rnd = Random(SystemClock.elapsedRealtime())
-            points.shuffled(rnd).subList(0, density)
-        }
+        if (chosen.isEmpty()) return
+        // 极端超采样时按步长均匀抽稀（保持行序，不破坏笔画连续性）
+        val limit = (density * 1.5f).toInt()
+        val stepIdx = if (chosen.size > limit) (chosen.size + limit - 1) / limit else 1
+        val picked = if (stepIdx == 1) chosen else chosen.filterIndexed { i, _ -> i % stepIdx == 0 }
+
+        val radius = (grid * 0.95f + 0.7f).coerceIn(1.2f, 4.5f)
         val rand = Random(42)
         picked.forEach { (nx, ny) ->
             particles.add(
@@ -318,12 +363,32 @@ class AodEffectView @JvmOverloads constructor(
                     ny = ny,
                     sx = rand.nextFloat(),
                     sy = rand.nextFloat(),
-                    delay = (rand.nextFloat() * 700f).toLong(),
-                    radius = 1.2f + rand.nextFloat() * 1.6f,
+                    delay = (rand.nextFloat() * 650f).toLong(),
+                    radius = radius + rand.nextFloat() * 0.5f,
                     angle = rand.nextFloat() * 6.283f,
                     speed = 0.4f + rand.nextFloat() * 1.2f,
                 )
             )
         }
+    }
+
+    private fun sample(bmp: Bitmap, w: Int, h: Int, grid: Int): List<Pair<Float, Float>> {
+        val out = ArrayList<Pair<Float, Float>>(2048)
+        val row = IntArray(w)
+        var y = 0
+        while (y < h) {
+            bmp.getPixels(row, 0, w, 0, y, w, 1)
+            var x = 0
+            while (x < w) {
+                val px = row[x]
+                val r = px shr 16 and 0xFF
+                val g = px shr 8 and 0xFF
+                val b = px and 0xFF
+                if (r + g + b > 150) out.add(x.toFloat() / w to y.toFloat() / h)
+                x += grid
+            }
+            y += grid
+        }
+        return out
     }
 }

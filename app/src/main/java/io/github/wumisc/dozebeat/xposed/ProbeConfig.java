@@ -20,6 +20,7 @@ public final class ProbeConfig {
     public static final String KEY_SIGNATURE = "signature";
     public static final String KEY_DENSITY = "density";
     public static final String KEY_BURST = "burst";
+    public static final String KEY_AOD_BURST = "aodBurst";
 
     private static volatile int sColor = 0xFFFF3040;
     private static volatile boolean sEnabled = true;
@@ -29,6 +30,7 @@ public final class ProbeConfig {
     private static volatile String sSignature = "";
     private static volatile int sDensity = 600;
     private static volatile long sBurstSeq = 0L;
+    private static volatile boolean sAodBurst = false;
 
     private ProbeConfig() { }
 
@@ -48,10 +50,12 @@ public final class ProbeConfig {
 
     public static long burstSeq() { return sBurstSeq; }
 
+    public static boolean aodBurst() { return sAodBurst; }
+
     /** 打包成 App 侧同款 EffectSettings，供粒子层直接消费 */
     public static io.github.wumisc.dozebeat.effect.EffectSettings toSettings() {
         return new io.github.wumisc.dozebeat.effect.EffectSettings(
-                sMode, sText, sSignature, sColor, sDensity, sEnabled);
+                sMode, sText, sSignature, sColor, sDensity, sEnabled, sAodBurst);
     }
 
     /** 从热重载 extras 应用配置；null / 缺字段时保持原值 */
@@ -75,6 +79,9 @@ public final class ProbeConfig {
             }
             if (extras.containsKey(KEY_DENSITY)) {
                 sDensity = Math.max(200, Math.min(1400, extras.getInt(KEY_DENSITY, sDensity)));
+            }
+            if (extras.containsKey(KEY_AOD_BURST)) {
+                sAodBurst = extras.getBoolean(KEY_AOD_BURST, sAodBurst);
             }
             if (extras.getBoolean(KEY_BURST, false)) {
                 sBurstSeq = System.currentTimeMillis();

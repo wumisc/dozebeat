@@ -399,16 +399,15 @@ public final class AodProbeHook {
                 @Override
                 public void onReceive(Context c, Intent intent) {
                     ProbeConfig.apply(intent.getExtras());
-                    long burstSeq = intent.getExtras() == null ? 0L
-                            : intent.getExtras().getBoolean(ProbeConfig.KEY_BURST, false)
-                            ? System.currentTimeMillis() : 0L;
+                    boolean wantBurst = intent.getExtras() != null
+                            && intent.getExtras().getBoolean(ProbeConfig.KEY_BURST, false);
                     for (WeakReference<View> ref : LAYERS) {
                         View v = ref.get();
                         if (v == null) continue;
                         if (v instanceof AodEffectView) {
                             AodEffectView fx = (AodEffectView) v;
                             fx.apply(ProbeConfig.toSettings());
-                            if (burstSeq > 0) fx.burst();
+                            if (wantBurst) fx.burst();
                         } else if (v instanceof TestLayerView) {
                             ((TestLayerView) v).setLayerColor(ProbeConfig.color());
                             v.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
@@ -419,7 +418,11 @@ public final class AodProbeHook {
                     }
                     HookReport.log(sModule, "config_applied",
                             "mode=" + ProbeConfig.mode() + " text=" + ProbeConfig.text()
-                                    + " color=#" + Integer.toHexString(ProbeConfig.color()));
+                                    + " color=#" + Integer.toHexString(ProbeConfig.color())
+                                    + " burst=" + wantBurst + " aodBurst=" + ProbeConfig.aodBurst());
+                    HookReport.report(c.getApplicationContext(), sPkg,
+                            wantBurst ? "burst_received" : "config_applied",
+                            "mode=" + ProbeConfig.mode() + " aodBurst=" + ProbeConfig.aodBurst());
                 }
             }, filter, receiverFlags());
             receiverRegistered = true;

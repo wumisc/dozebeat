@@ -137,6 +137,7 @@ private fun ProbeApp() {
     var layerVisible by remember { mutableStateOf(true) }
     var reloadResult by remember { mutableStateOf<String?>(null) }
     var effect by remember { mutableStateOf(EffectSettings.load(context)) }
+    var previewBurst by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         rootAvailable = withContext(Dispatchers.IO) { RootBridge.available() }
@@ -228,6 +229,7 @@ private fun ProbeApp() {
 
             1 -> EffectPage(
                 settings = effect,
+                burstPulse = previewBurst,
                 onChange = {
                     effect = it
                     EffectSettings.save(context, it)
@@ -238,9 +240,10 @@ private fun ProbeApp() {
                     reloadResult = "已下发特效配置：" + effect.text
                 },
                 onBurst = {
+                    previewBurst++
                     val b = effect.toBundle().apply { putBoolean("burst", true) }
                     ModuleServiceBridge.hotReload(context, b)
-                    reloadResult = "已下发高潮"
+                    reloadResult = "高潮已下发；若当前亮屏，进入息屏时补爆"
                 },
             )
 
@@ -395,6 +398,7 @@ private fun ProbePage(
 @Composable
 private fun EffectPage(
     settings: EffectSettings,
+    burstPulse: Int,
     onChange: (EffectSettings) -> Unit,
     onApply: () -> Unit,
     onBurst: () -> Unit,
@@ -412,11 +416,15 @@ private fun EffectPage(
                 .border(1.dp, Color(0x22FFFFFF), androidx.compose.foundation.shape.RoundedCornerShape(18.dp)),
             contentAlignment = Alignment.Center,
         ) {
+            var previewView by remember { mutableStateOf<AodEffectView?>(null) }
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
-                factory = { ctx -> AodEffectView(ctx) },
+                factory = { ctx -> AodEffectView(ctx).also { previewView = it } },
                 update = { view -> view.apply(settings) },
             )
+            androidx.compose.runtime.LaunchedEffect(burstPulse) {
+                if (burstPulse > 0) previewView?.burst()
+            }
         }
 
         OutlinedTextField(
@@ -463,6 +471,13 @@ private fun EffectPage(
                     Text(if (settings.density == d) "• $d" else "$d", fontSize = 12.sp)
                 }
             }
+        }
+
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { onChange(settings.copy(aodBurst = !settings.aodBurst)) },
+        ) {
+            Text(if (settings.aodBurst) "每次息屏自动高潮：开" else "每次息屏自动高潮：关")
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
