@@ -343,6 +343,9 @@ public final class AodProbeHook {
                                         HookReport.report(root.getContext(), pkg, "window_seen",
                                                 "type=" + type + " title=" + title
                                                         + " root=" + root.getClass().getName());
+                                        if (desc.contains("gxzw_touch")) {
+                                            captureFod(root);
+                                        }
                                     }
                                     // 硬黑名单：状态栏 / 通知栏 / 导航栏 / 锁屏 / 最近任务
                                     // 这些窗口一旦被挂上全屏层，就是"半屏红条"这种事故。
@@ -363,6 +366,9 @@ public final class AodProbeHook {
                                     HookReport.report(root.getContext(), pkg, "window_added",
                                             "type=" + type + " title=" + title
                                                     + " root=" + root.getClass().getName());
+                                    if (desc.contains("gxzw_touch")) {
+                                        captureFod(root);
+                                    }
                                     attach(root, "wm_addView");
                                 }, module);
                                 return r;
@@ -410,6 +416,25 @@ public final class AodProbeHook {
     private static boolean matchesMode(View v, String mode) {
         if (EffectSettings.MODE_LINE.equals(mode)) return v instanceof TestLayerView;
         return v instanceof AodEffectView;
+    }
+
+    /** 屏下指纹图标窗口实测坐标 → 归一化后交给粒子层，环才不会偏 */
+    private static void captureFod(final View v) {
+        try {
+            v.postDelayed(() -> {
+                try {
+                    if (v.getWidth() <= 0 || v.getHeight() <= 0) return;
+                    int[] loc = new int[2];
+                    v.getLocationOnScreen(loc);
+                    android.util.DisplayMetrics dm = v.getResources().getDisplayMetrics();
+                    AodEffectView.setFingerprintCenter(
+                            (loc[0] + v.getWidth() / 2f) / dm.widthPixels,
+                            (loc[1] + v.getHeight() / 2f) / dm.heightPixels);
+                } catch (Throwable ignored) {
+                }
+            }, 300L);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static Context ctxOf(View v) {

@@ -37,6 +37,21 @@ class AodEffectView @JvmOverloads constructor(
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
 
+        /** 真实屏下指纹中心（归一化）。由 SystemUI 里的 gxzw_touch 窗口实测后回填，读不到才用估算值 */
+        @Volatile
+        private var fodNormX = Float.NaN
+
+        @Volatile
+        private var fodNormY = Float.NaN
+
+        @JvmStatic
+        fun setFingerprintCenter(nx: Float, ny: Float) {
+            if (nx.isNaN() || ny.isNaN()) return
+            fodNormX = nx
+            fodNormY = ny
+            emitTrace("fod " + nx + "," + ny)
+        }
+
         @JvmStatic
         fun setTrace(consumer: java.util.function.Consumer<String>?) {
             traceSink = consumer
@@ -110,6 +125,7 @@ class AodEffectView @JvmOverloads constructor(
 
     private var mode = EffectSettings.MODE_TEXT
     private var text = "DozeBeat"
+    private var signature = ""
     private var color = 0xFF00E5FF.toInt()
     private var density = 600
     private var aodBurst = false
@@ -141,6 +157,7 @@ class AodEffectView @JvmOverloads constructor(
         val textChanged = text != settings.text
         mode = settings.mode
         text = settings.text.ifBlank { "DozeBeat" }
+        signature = settings.signature
         color = settings.color
         density = settings.density.coerceIn(200, 1400)
         aodBurst = settings.aodBurst
@@ -231,9 +248,9 @@ class AodEffectView @JvmOverloads constructor(
         val t = (now - animStart).coerceAtLeast(0L)
         val w = width.toFloat()
         val h = height.toFloat()
-        // 屏下指纹大约在底部中央
-        val fx = w / 2f
-        val fy = h * 0.865f
+        // 指纹环心：优先用 gxzw_touch 窗口实测坐标，读不到才退回底部中央估算
+        val fx = (if (fodNormX.isNaN()) 0.5f else fodNormX) * w
+        val fy = (if (fodNormY.isNaN()) 0.865f else fodNormY) * h
 
         canvas.save()
         canvas.translate(0f, burnOffsetY)
@@ -306,6 +323,7 @@ class AodEffectView @JvmOverloads constructor(
         }
 
         drawClock(canvas, w, h, now)
+        drawSignature(canvas, w, h)
 
         canvas.restore()
     }
@@ -358,6 +376,17 @@ class AodEffectView @JvmOverloads constructor(
             lastClockTrace = now
             emitTrace("clock_drawn " + timeText + " alarm=" + nextAlarmText)
         }
+    }
+
+    /** 个性签名：小号、偏暗、固定在文字下方，不抢主视觉 */
+    private fun drawSignature(canvas: Canvas, w: Float, h: Float) {
+        if (signature.isBlank()) return
+        infoPaint.color = color
+        infoPaint.alpha = 135
+        infoPaint.textSize = h * 0.022f
+        infoPaint.typeface = Typeface.create("sans-serif-light", Typeface.ITALIC)
+        canvas.drawText(signature.take(40), w / 2f, h * 0.655f, infoPaint)
+        infoPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
 
     private fun readNextAlarm(): String = try {
