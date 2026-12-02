@@ -1,0 +1,21 @@
+# DozeBeat · libxposed API 102 模块元数据
+#
+# 与 legacy 的差别：不再使用 assets/xposed_init 与 AndroidManifest 的 xposed meta-data；
+# 模块名 / 描述取 android:label / android:description，作用域见 scope.list，入口见 java_init.list。
+#
+# minApiVersion=102：热重载（onHotReloading / onHotReloaded）与原子替换 hook id 需要 102。
+# autoHotReload=true：模块 APK 更新后由框架自动向运行中的作用域进程重载，无需重启 SystemUI。
+# staticScope=false：允许用户在 LSPosed 里自行调整作用域（HyperOS 上常需手动加 com.miui.aod）。
+# exceptionMode=protective：hook 抛异常时回退原逻辑，绝不让 SystemUI 跟着崩。
+minApiVersion=102
+targetApiVersion=102
+staticScope=false
+autoHotReload=true
+exceptionMode=protective
+
+id=io.github.wumisc.dozebeat
+name=DozeBeat
+version=0.0.4-m0
+versionCode=4
+author=wumisc
+description=息屏特效可行性探针：向 AOD 宿主注入 1px 测试层，验证息屏可见 / 亮屏消失 / 触摸不拦截；支持 API102 热重载。

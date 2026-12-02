@@ -3,14 +3,15 @@
 LSPosed 模块 + root 可选增强：把粒子文字 / 氛围粒子 / 高潮礼物搬进 **AOD 息屏层**。
 不是锁屏壁纸，不用悬浮窗伪装息屏——主路径是注入 AOD 宿主自己的 View 树。
 
-> 当前阶段：**M0 可行性探针（0.0.1-m0）**。先证明"能稳定挂进各 ROM 的 AOD 窗口"，
+> 当前阶段：**M0 可行性探针（0.0.4-m0，libxposed API102 + 热加载）**。先证明"能稳定挂进各 ROM 的 AOD 窗口"，
 > 再进入 M1 设置页与 M2 粒子文字。M0 不通过就不写特效。
 
 ## 模块结构
 
 ```text
-app/                      Android 模块壳（Compose 探针面板 + Xposed 入口）
-  ├─ XposedInit.java      LSPosed 入口：自身进程自检 / AOD 宿主注入 / 其他进程不碰
+app/                      Android 模块壳（Compose 探针面板 + API102 模块入口）
+  ├─ DozeBeatModule.java  API102 入口：onPackageLoaded 注入 AOD 宿主 / onHotReloaded 重装 hook
+  ├─ service/             XposedService 桥：框架状态、作用域、热重载触发
   ├─ xposed/              注入侧：DreamService 生命周期 + WindowManagerGlobal 捕获
   │                       + 候选类扫描 + 1px 测试层 + 熔断护栏
   ├─ probe/               App 侧探针：ROM / 设置键 / 宿主包 / root 视图 → probe.json

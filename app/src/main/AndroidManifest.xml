@@ -21,25 +21,13 @@
     </queries>
 
     <application
+        android:name=".DozeBeatApp"
+        android:description="@string/module_description"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.DozeBeat">
-
-        <!-- ============ LSPosed 模块声明 ============ -->
-        <meta-data
-            android:name="xposedmodule"
-            android:value="true" />
-        <meta-data
-            android:name="xposeddescription"
-            android:value="DozeBeat M0 探针：向 AOD 息屏层注入 1px 测试层，采集 ROM / AOD 设置键 / 窗口 / 候选类信息，验证息屏特效可行性" />
-        <meta-data
-            android:name="xposedminversion"
-            android:value="82" />
-        <meta-data
-            android:name="xposedscope"
-            android:resource="@array/xposed_scope" />
 
         <activity
             android:name=".ui.MainActivity"

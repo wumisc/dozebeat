@@ -3,6 +3,7 @@ package io.github.wumisc.dozebeat.xposed;
 import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.os.Build;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.PowerManager;
@@ -20,55 +21,70 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
-
+import io.github.libxposed.api.XposedInterface;
+import io.github.libxposed.api.XposedModule;
 import io.github.wumisc.dozebeat.core.AodKeyCatalog;
 import io.github.wumisc.dozebeat.core.CandidateClasses;
 import io.github.wumisc.dozebeat.core.RomId;
 
 /**
- * M0 探针 hook：验证"能不能把一层 View 稳定挂进 AOD 宿主窗口"。
+ * M0 探针 hook（libxposed API 102 版）。
  *
- * 三条注入策略并行，互为兜底：
- *  S1 DreamService 生命周期（AOSP DozeService 基线路径）；
- *  S2 WindowManagerGlobal.addView 捕获（独立 AOD 应用 / 关键词命中的窗口）；
- *  S3 候选类扫描（只记录命中，不 hook，为 M1 固化适配器收集证据）。
+ * 三条注入策略与 M0 计划一致：
+ *  S1 DreamService 生命周期（AOSP / 多数 ROM 的 doze 基线）；
+ *  S2 WindowManagerGlobal.addView 捕获（独立 AOD 应用与关键词窗口）；
+ *  S3 候选类扫描（只记证据，给 M1 固化适配器）。
  *
- * 安全边界：
- *  - 测试层是宿主窗口的子 View，不新建窗口、不动 WindowManager.LayoutParams；
- *  - 不可触摸 / 不可聚焦 / 不进无障碍树；
- *  - 亮屏（SCREEN_ON）立即隐藏，息屏恢复；宿主窗口移除时随之消失；
- *  - 连续失败熔断：探针绝不允许把 SystemUI 拖进重启循环。
+ * 热重载支持：
+ *  - 所有 hook 使用固定 id（doze.dream.start / doze.wm.add …），重载时同 id 原子替换；
+ *  - 配置（颜色 / 开关 / 线高）由 ProbeConfig 承载，onHotReloading 里更新，
+ *    已挂载的测试层通过配置广播立即重绘，不需要系统重启。
  */
 public final class AodProbeHook {
 
     private static final String SYSTEMUI = "com.android.systemui";
+    private static final String CONFIG_ACTION = "io.github.wumisc.dozebeat.CONFIG";
     private static final int MAX_FAILURES = 8;
 
     private static int failures = 0;
-    private static boolean fuseBlown = false;
-    private static boolean screenReceiverRegistered = false;
+    private static volatile boolean fuseBlown = false;
+    private static volatile boolean receiverRegistered = false;
     private static final List<WeakReference<TestLayerView>> LAYERS = new ArrayList<>();
+
+    private static volatile XposedModule sModule;
+    private static volatile String sPkg = "";
 
     private AodProbeHook() { }
 
-    public static void install(XC_LoadPackage.LoadPackageParam lpparam) {
-        final String pkg = lpparam.packageName;
-        final ClassLoader cl = lpparam.classLoader;
-        HookReporter.report(pkg, "module_loaded", "cl=" + cl);
-
-        RomId rom = detectRom();
-        HookReporter.report(pkg, "rom_detected", rom.getId() + " / " + rom.getDisplayName());
-
-        scanCandidateClasses(pkg, cl, rom);
-        hookDreamLifecycle(pkg, cl);
-        hookWindowManager(pkg, cl);
+    public static void install(XposedModule module, String pkg, ClassLoader cl) {
+        sModule = module;
+        sPkg = pkg;
+        installInternal(module, pkg, cl);
     }
 
-    // ---------------- ROM 识别（复用 core 纯逻辑） ----------------
+    /** 热重载后重新挂载：同一 id 会被框架原子替换，不会叠加 */
+    public static void reinstall(XposedModule module, String pkg, ClassLoader cl) {
+        sModule = module;
+        sPkg = pkg;
+        HookReport.log(module, "hot_reload_reinstall", "pkg=" + pkg + " cl=" + cl);
+        installInternal(module, pkg, cl);
+    }
+
+    private static void installInternal(XposedModule module, String pkg, ClassLoader cl) {
+        if (fuseBlown) return;
+        HookReport.log(module, "module_loaded", "pkg=" + pkg + " cl=" + cl);
+
+        RomId rom = detectRom();
+        HookReport.log(module, "rom_detected", rom.getId() + " / " + rom.getDisplayName());
+        HookReport.report(appContext(cl), pkg, "rom_detected",
+                rom.getId() + " / " + rom.getDisplayName());
+
+        scanCandidateClasses(module, pkg, cl, rom);
+        hookDreamLifecycle(module, pkg, cl);
+        hookWindowManager(module, pkg, cl);
+    }
+
+    // ---------------- ROM 识别 ----------------
 
     private static RomId detectRom() {
         try {
@@ -94,127 +110,195 @@ public final class AodProbeHook {
 
     // ---------------- S3 候选类扫描 ----------------
 
-    private static void scanCandidateClasses(String pkg, ClassLoader cl, RomId rom) {
+    private static void scanCandidateClasses(XposedModule module, String pkg, ClassLoader cl, RomId rom) {
         try {
             StringBuilder hit = new StringBuilder();
             StringBuilder miss = new StringBuilder();
             for (String name : CandidateClasses.INSTANCE.forRom(rom)) {
-                boolean found = XposedHelpers.findClassIfExists(name, cl) != null;
+                boolean found;
+                try {
+                    Class.forName(name, false, cl);
+                    found = true;
+                } catch (Throwable t) {
+                    found = false;
+                }
                 (found ? hit : miss).append(name).append(';');
             }
-            HookReporter.report(pkg, "class_scan", "hit=[" + hit + "] miss=[" + miss + "]");
+            HookReport.log(module, "class_scan", "hit=[" + hit + "] miss=[" + miss + "]");
+            HookReport.report(appContext(cl), pkg, "class_scan", "hit=" + hit + " miss=" + miss);
         } catch (Throwable t) {
-            HookReporter.report(pkg, "class_scan_failed", String.valueOf(t));
+            HookReport.log(module, "class_scan_failed", String.valueOf(t));
         }
     }
 
-    // ---------------- S1 DreamService 生命周期 ----------------
+    // ---------------- S1 DreamService ----------------
 
-    private static void hookDreamLifecycle(String pkg, ClassLoader cl) {
+    private static void hookDreamLifecycle(XposedModule module, String pkg, ClassLoader cl) {
         try {
-            Class<?> dream = XposedHelpers.findClass("android.service.dreams.DreamService", cl);
-            XposedHelpers.findAndHookMethod(dream, "onDreamingStarted", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    guard(() -> {
-                        DreamService ds = (DreamService) param.thisObject;
-                        View decor = ds.getWindow().getDecorView();
-                        attach(decor, "dream:" + ds.getClass().getName());
+            Class<?> dream = Class.forName("android.service.dreams.DreamService", false, cl);
+            Method start = dream.getDeclaredMethod("onDreamingStarted");
+            Method stop = dream.getDeclaredMethod("onDreamingStopped");
+
+            module.hook(start)
+                    .setId("doze.dream.start")
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        Object r;
+                        try {
+                            r = chain.proceed();
+                        } catch (Throwable t) {
+                            return null;
+                        }
+                        guard(() -> {
+                            DreamService ds = (DreamService) chain.getThisObject();
+                            if (ds.getWindow() == null) return;
+                            attach(ds.getWindow().getDecorView(), "dream:" + ds.getClass().getName());
+                        }, module);
+                        return r;
                     });
-                }
-            });
-            XposedHelpers.findAndHookMethod(dream, "onDreamingStopped", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    guard(() -> {
-                        DreamService ds = (DreamService) param.thisObject;
-                        detach(ds.getWindow().getDecorView(), "dream_stopped");
+
+            module.hook(stop)
+                    .setId("doze.dream.stop")
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        Object r;
+                        try {
+                            r = chain.proceed();
+                        } catch (Throwable t) {
+                            return null;
+                        }
+                        guard(() -> {
+                            DreamService ds = (DreamService) chain.getThisObject();
+                            if (ds.getWindow() == null) return;
+                            detach(ds.getWindow().getDecorView(), "dream_stopped");
+                        }, module);
+                        return r;
                     });
-                }
-            });
-            HookReporter.report(pkg, "hook_installed", "DreamService lifecycle");
+
+            HookReport.log(module, "hook_installed", "DreamService lifecycle (api102)");
+            HookReport.report(appContext(cl), pkg, "hook_installed", "DreamService lifecycle");
         } catch (Throwable t) {
-            // DreamService 不可 hook 不致命：S2 仍然兜底
-            HookReporter.report(pkg, "hook_skip", "DreamService: " + t);
+            HookReport.log(module, "hook_skip", "DreamService: " + t);
+            HookReport.report(appContext(cl), pkg, "hook_skip", "DreamService: " + t);
         }
     }
 
-    // ---------------- S2 WindowManagerGlobal 捕获 ----------------
+    // ---------------- S2 WindowManagerGlobal ----------------
 
-    private static void hookWindowManager(String pkg, ClassLoader cl) {
+    private static void hookWindowManager(XposedModule module, String pkg, ClassLoader cl) {
         try {
-            Class<?> wmg = XposedHelpers.findClass("android.view.WindowManagerGlobal", cl);
+            final Class<?> wmg = Class.forName("android.view.WindowManagerGlobal", false, cl);
             final boolean dedicatedAodHost = !SYSTEMUI.equals(pkg);
+            int hooked = 0;
 
-            XposedBridge.hookAllMethods(wmg, "addView", new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    guard(() -> {
-                        if (param.args == null || param.args.length < 2) return;
-                        if (!(param.args[0] instanceof View)) return;
-                        View root = (View) param.args[0];
-                        String title = "";
-                        int type = -1;
-                        if (param.args[1] instanceof WindowManager.LayoutParams) {
-                            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) param.args[1];
-                            title = String.valueOf(lp.getTitle());
-                            type = lp.type;
-                        }
-                        String desc = (title + " " + root.getClass().getName()).toLowerCase();
-                        boolean keyword = false;
-                        for (String k : CandidateClasses.INSTANCE.getWindowKeywords()) {
-                            if (desc.contains(k)) { keyword = true; break; }
-                        }
-                        if (!dedicatedAodHost && !keyword) return; // SystemUI 普通窗口不碰
-                        HookReporter.report(pkg, "window_added",
-                                "type=" + type + " title=" + title + " root=" + root.getClass().getName());
-                        attach(root, "wm_addView");
-                    });
+            for (Method m : wmg.getDeclaredMethods()) {
+                if ("addView".equals(m.getName())) {
+                    hooked++;
+                    module.hook(m)
+                            .setId("doze.wm.add")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object r;
+                                try {
+                                    r = chain.proceed();
+                                } catch (Throwable t) {
+                                    return null;
+                                }
+                                guard(() -> {
+                                    List<?> args = chain.getArgs();
+                                    if (args.size() < 2 || !(args.get(0) instanceof View)) return;
+                                    View root = (View) args.get(0);
+                                    if (!(root instanceof ViewGroup)) return;
+                                    String title = "";
+                                    int type = -1;
+                                    if (args.get(1) instanceof WindowManager.LayoutParams) {
+                                        WindowManager.LayoutParams lp =
+                                                (WindowManager.LayoutParams) args.get(1);
+                                        title = String.valueOf(lp.getTitle());
+                                        type = lp.type;
+                                    }
+                                    String desc = (title + " " + root.getClass().getName()).toLowerCase();
+                                    boolean keyword = false;
+                                    for (String k : CandidateClasses.INSTANCE.getWindowKeywords()) {
+                                        if (desc.contains(k)) { keyword = true; break; }
+                                    }
+                                    if (!dedicatedAodHost && !keyword) return;
+                                    HookReport.log(module, "window_added",
+                                            "type=" + type + " title=" + title
+                                                    + " root=" + root.getClass().getName());
+                                    HookReport.report(root.getContext(), pkg, "window_added",
+                                            "type=" + type + " title=" + title
+                                                    + " root=" + root.getClass().getName());
+                                    attach(root, "wm_addView");
+                                }, module);
+                                return r;
+                            });
+                } else if ("removeView".equals(m.getName())) {
+                    hooked++;
+                    module.hook(m)
+                            .setId("doze.wm.remove")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                try {
+                                    List<?> args = chain.getArgs();
+                                    if (args.size() >= 1 && args.get(0) instanceof View) {
+                                        View root = (View) args.get(0);
+                                        if (root.findViewWithTag(TestLayerView.TAG_MARK) != null) {
+                                            detach(root, "wm_removeView");
+                                        }
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                                try {
+                                    return chain.proceed();
+                                } catch (Throwable t) {
+                                    return null;
+                                }
+                            });
                 }
-            });
-
-            XposedBridge.hookAllMethods(wmg, "removeView", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    guard(() -> {
-                        if (param.args == null || param.args.length < 1) return;
-                        if (!(param.args[0] instanceof View)) return;
-                        View root = (View) param.args[0];
-                        if (root.findViewWithTag(TestLayerView.TAG_MARK) != null) {
-                            detach(root, "wm_removeView");
-                        }
-                    });
-                }
-            });
-            HookReporter.report(pkg, "hook_installed", "WindowManagerGlobal addView/removeView");
+            }
+            HookReport.log(module, "hook_installed",
+                    "WindowManagerGlobal add/remove methods=" + hooked + " (api102)");
+            HookReport.report(appContext(cl), pkg, "hook_installed",
+                    "WindowManagerGlobal methods=" + hooked);
         } catch (Throwable t) {
-            HookReporter.report(pkg, "hook_skip", "WindowManagerGlobal: " + t);
+            HookReport.log(module, "hook_skip", "WindowManagerGlobal: " + t);
+            HookReport.report(appContext(cl), pkg, "hook_skip", "WindowManagerGlobal: " + t);
         }
     }
 
-    // ---------------- 测试层挂载 / 摘除 ----------------
+    // ---------------- 测试层挂载 ----------------
 
     private static void attach(View rootView, String source) {
-        if (fuseBlown || !(rootView instanceof ViewGroup)) return;
+        if (fuseBlown || !ProbeConfig.enabled() || !(rootView instanceof ViewGroup)) return;
         ViewGroup root = (ViewGroup) rootView;
-        if (root.findViewWithTag(TestLayerView.TAG_MARK) != null) return; // 幂等
+        View existing = root.findViewWithTag(TestLayerView.TAG_MARK);
+        if (existing != null) {
+            // 热重载后同一窗口复用旧层：直接按新配置重绘，避免叠加
+            existing.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
+            existing.requestLayout();
+            existing.invalidate();
+            return;
+        }
 
         Context ctx = root.getContext();
         TestLayerView layer = new TestLayerView(ctx);
         ViewGroup.LayoutParams lp;
+        int height = Math.max(1, ProbeConfig.thicknessDp());
         if (root instanceof FrameLayout) {
             lp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 1, Gravity.TOP);
+                    ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.TOP);
         } else {
-            lp = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1);
+            lp = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height);
         }
         layer.setVisibility(isScreenOn(ctx) ? View.GONE : View.VISIBLE);
         root.addView(layer, lp);
         LAYERS.add(new WeakReference<>(layer));
-        registerScreenReceiver(ctx);
-        HookReporter.report(processOf(ctx), "attach",
-                "source=" + source + " root=" + root.getClass().getName()
-                        + " children=" + root.getChildCount());
+        registerConfigReceiver(ctx);
+        HookReport.log(sModule, "attach", "source=" + source
+                + " root=" + root.getClass().getName() + " children=" + root.getChildCount());
+        HookReport.report(ctx, sPkg, "attach", "source=" + source
+                + " root=" + root.getClass().getName() + " children=" + root.getChildCount());
     }
 
     private static void detach(View rootView, String reason) {
@@ -223,7 +307,8 @@ public final class AodProbeHook {
         View layer = root.findViewWithTag(TestLayerView.TAG_MARK);
         if (layer == null) return;
         root.removeView(layer);
-        HookReporter.report(processOf(root.getContext()), "detach",
+        HookReport.log(sModule, "detach", "reason=" + reason + " root=" + root.getClass().getName());
+        HookReport.report(root.getContext(), sPkg, "detach",
                 "reason=" + reason + " root=" + root.getClass().getName());
     }
 
@@ -232,39 +317,63 @@ public final class AodProbeHook {
             PowerManager pm = (PowerManager) ctx.getSystemService(Service.POWER_SERVICE);
             return pm != null && pm.isInteractive();
         } catch (Throwable t) {
-            return true; // 拿不到状态时按亮屏处理：宁可不显示，不可残影
+            return true;
         }
     }
 
-    private static String processOf(Context ctx) {
+    /**
+     * 配置广播：模块 App 改了颜色/开关后即时重绘，不需要热重载、更不需要重启 SystemUI。
+     * 动态注册，只在本进程存活期间有效。
+     */
+    private static void registerConfigReceiver(Context ctx) {
+        if (receiverRegistered) return;
         try {
-            return ctx.getPackageName();
-        } catch (Throwable t) {
-            return "?";
-        }
-    }
-
-    /** 亮屏隐藏 / 息屏恢复：兜住宿主自身不做窗口回收的 ROM */
-    private static void registerScreenReceiver(Context ctx) {
-        if (screenReceiverRegistered) return;
-        try {
-            IntentFilter filter = new IntentFilter();
-            filter.addAction(Intent.ACTION_SCREEN_ON);
-            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            IntentFilter filter = new IntentFilter(CONFIG_ACTION);
             ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent intent) {
-                    boolean on = Intent.ACTION_SCREEN_ON.equals(intent.getAction());
+                    ProbeConfig.apply(intent.getExtras());
                     for (WeakReference<TestLayerView> ref : LAYERS) {
                         TestLayerView v = ref.get();
-                        if (v != null) v.setVisibility(on ? View.GONE : View.VISIBLE);
+                        if (v == null) continue;
+                        v.setVisibility(ProbeConfig.enabled() ? View.VISIBLE : View.GONE);
+                        v.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
+                        v.requestLayout();
+                        v.invalidate();
                     }
+                    HookReport.log(sModule, "config_applied",
+                            "color=#" + Integer.toHexString(ProbeConfig.color())
+                                    + " enabled=" + ProbeConfig.enabled());
                 }
-            }, filter);
-            screenReceiverRegistered = true;
+            }, filter, receiverFlags());
+            receiverRegistered = true;
         } catch (Throwable ignored) {
-            // 注册失败仅损失兜底隐藏；宿主窗口回收仍是主路径
         }
+    }
+
+    /**
+     * API 33+ 动态注册必须显式声明导出性：配置广播由模块 App 跨进程发来，
+     * 只能选 RECEIVER_EXPORTED，action 已用包名限定，且只解析颜色/开关几个整型。
+     */
+    private static int receiverFlags() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                return Context.RECEIVER_EXPORTED;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    private static Context appContext(ClassLoader cl) {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread", false, cl);
+            Method current = at.getMethod("currentApplication");
+            Object app = current.invoke(null);
+            if (app instanceof Context) return (Context) app;
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     // ---------------- 熔断 ----------------
@@ -273,22 +382,19 @@ public final class AodProbeHook {
         void run() throws Throwable;
     }
 
-    /** 每个 hook 回调的统一护栏：异常不上抛，连续失败即熔断 */
-    private static void guard(Action action) {
+    private static void guard(Action action, XposedModule module) {
         if (fuseBlown) return;
         try {
             action.run();
             failures = 0;
         } catch (Throwable t) {
             failures++;
-            try {
-                XposedBridge.log("[DozeBeat] hook callback failed (" + failures + "): " + t);
-            } catch (Throwable ignored) {
-            }
+            HookReport.log(module, "hook_callback_failed", "count=" + failures + " " + t);
             if (failures >= MAX_FAILURES) {
                 fuseBlown = true;
-                HookReporter.report("?", "fuse_blown",
-                        "consecutive failures=" + failures + ", probe disabled in this process");
+                HookReport.log(module, "fuse_blown", "consecutive failures=" + failures);
+                HookReport.report(null, sPkg, "fuse_blown",
+                        "consecutive failures=" + failures);
             }
         }
     }

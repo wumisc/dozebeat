@@ -31,7 +31,16 @@ object AodKeyCatalog {
         AodKeyCandidate(SettingsNamespace.SECURE, "screensaver_components", setOf(RomId.AOSP), "Dream 组件"),
 
         // ---- HyperOS / MIUI ----
-        AodKeyCandidate(SettingsNamespace.SECURE, "aod_mode", setOf(RomId.HYPEROS), "MIUI/HyperOS AOD 模式"),
+        // ---- HyperOS 4 真机实测键位（REDMI K90 Ultra / OS4.0 / Android 17）----
+        AodKeyCandidate(SettingsNamespace.SECURE, "aod_mode_user_set", setOf(RomId.HYPEROS), "AOD 用户已设置开关"),
+        AodKeyCandidate(SettingsNamespace.SECURE, "aod_show_style", setOf(RomId.HYPEROS), "AOD 展示样式"),
+        AodKeyCandidate(SettingsNamespace.SECURE, "aod_style_state", setOf(RomId.HYPEROS), "AOD 样式状态"),
+        AodKeyCandidate(SettingsNamespace.SECURE, "aod_category_name", setOf(RomId.HYPEROS), "AOD 分类（如 Linkage）"),
+        AodKeyCandidate(SettingsNamespace.SECURE, "full_screen_aod_notification", setOf(RomId.HYPEROS), "全屏 AOD 通知"),
+        AodKeyCandidate(SettingsNamespace.SECURE, "gxzw_icon_aod_show_enable", setOf(RomId.HYPEROS), "屏下指纹图标 AOD 显示"),
+        AodKeyCandidate(SettingsNamespace.SECURE, "selected_keyguard_clock_position", setOf(RomId.HYPEROS), "锁屏时钟位置"),
+
+        AodKeyCandidate(SettingsNamespace.SECURE, "aod_mode", setOf(RomId.HYPEROS), "MIUI/HyperOS AOD 模式（旧版）"),
         AodKeyCandidate(SettingsNamespace.SECURE, "aod_mode_time", setOf(RomId.HYPEROS), "AOD 定时模式"),
         AodKeyCandidate(SettingsNamespace.SECURE, "aod_time_mode", setOf(RomId.HYPEROS), "AOD 时间模式变体"),
         AodKeyCandidate(SettingsNamespace.SECURE, "miui_aod_enable", setOf(RomId.HYPEROS), "MIUI AOD 开关变体"),

@@ -51,14 +51,16 @@ object ProbeRunner {
             hostPackages = scanHostPackages(context),
             root = scanRoot(),
             hookEvents = readHookEvents(context),
-            selfCheck = ProbeReport.SelfCheck(
-                lsposedActive = io.github.wumisc.dozebeat.ModuleStatus.active,
-                note = if (io.github.wumisc.dozebeat.ModuleStatus.active) {
-                    "LSPosed 已加载本模块；若 hookEvents 仍为空，检查作用域是否勾选 SystemUI / com.miui.aod"
-                } else {
-                    "模块未激活：LSPosed 未启用或未勾选 DozeBeat 自身，hookEvents 为 0 属正常"
-                },
-            ),
+            selfCheck = io.github.wumisc.dozebeat.service.ModuleServiceBridge.snapshot().let { b ->
+                ProbeReport.SelfCheck(
+                    lsposedActive = b.connected,
+                    note = if (b.connected) {
+                        "框架 ${b.framework}；作用域 ${b.scope.size} 个；运行目标 ${b.targets.size} 个"
+                    } else {
+                        "未连接到 libxposed 框架：LSPosed 未运行 / 模块未启用，hookEvents 为 0 属正常"
+                    },
+                )
+            },
         )
 
         val file = File(context.filesDir, PROBE_FILE)

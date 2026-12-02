@@ -5,7 +5,7 @@ import android.graphics.Canvas;
 import android.view.View;
 
 /**
- * M0 测试层：一条 1 物理像素的红色横线。
+ * M0 测试层：一条 1dp（默认 1px）测试线，颜色与开关来自热重载配置。
  *
  * 刻意保持最小侵入：
  *  - 不可点击 / 不可聚焦 / 不进无障碍树，不拦截任何触摸；
@@ -15,7 +15,6 @@ import android.view.View;
 final class TestLayerView extends View {
 
     static final String TAG_MARK = "dozebeat_m0_test_layer";
-    private static final int COLOR = 0xFFFF3040;
 
     TestLayerView(Context context) {
         super(context);
@@ -27,6 +26,6 @@ final class TestLayerView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
-        canvas.drawColor(COLOR);
+        canvas.drawColor(ProbeConfig.color());
     }
 }

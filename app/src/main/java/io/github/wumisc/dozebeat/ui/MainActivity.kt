@@ -4,7 +4,11 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,7 +16,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
@@ -29,21 +35,24 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
-import io.github.wumisc.dozebeat.ModuleStatus
 import io.github.wumisc.dozebeat.core.ProbeReport
 import io.github.wumisc.dozebeat.probe.ProbeRunner
 import io.github.wumisc.dozebeat.rootbridge.RootBridge
+import io.github.wumisc.dozebeat.service.ModuleServiceBridge
 import io.github.wumisc.dozebeat.uikit.LiquidNavHost
 import io.github.wumisc.dozebeat.uikit.LiquidNavPage
 import io.github.wumisc.dozebeat.uikit.LiquidNavSkins
@@ -59,10 +68,10 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * M0 探针面板：模块状态 → 运行探针 → hook 证据 → 真机验证指引。
+ * M0 探针面板（API102）：框架状态 → 运行探针 → 热重载 → hook 证据 → 验证指引。
  *
- * 页面骨架用 uikit 的通用液态导航栏（Aurora 冰蓝皮肤），与 RGBBeat 同一套视觉语言。
- * M1 才把这里替换为正式的息屏设置页。
+ * API102 起模块不再注入自身进程，"模块是否生效"从 XposedService 查：
+ * 框架连接、作用域、运行中的注入目标都在第一页展示。
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,6 +98,12 @@ private val PAGES = listOf(
     LiquidNavPage("guide", "指引", Icons.Filled.Info),
 )
 
+private val TEST_COLORS = listOf(
+    "红" to 0xFFFF3040.toInt(),
+    "青" to 0xFF00E5FF.toInt(),
+    "紫" to 0xFFB388FF.toInt(),
+)
+
 @Composable
 private fun ProbeApp() {
     val context = LocalContext.current
@@ -101,12 +116,17 @@ private fun ProbeApp() {
     var probeFile by remember { mutableStateOf<File?>(null) }
     var events by remember { mutableStateOf<List<ProbeReport.HookEvent>>(emptyList()) }
     var rootAvailable by remember { mutableStateOf<Boolean?>(null) }
+    var bridge by remember { mutableStateOf(ModuleServiceBridge.snapshot()) }
+    var chosenColor by remember { mutableIntStateOf(TEST_COLORS[0].second) }
+    var layerVisible by remember { mutableStateOf(true) }
+    var reloadResult by remember { mutableStateOf<String?>(null) }
 
-    // hook 事件轮询：息屏验证时回到 App 即可看到最新证据
     LaunchedEffect(Unit) {
         rootAvailable = withContext(Dispatchers.IO) { RootBridge.available() }
         while (isActive) {
+            bridge = ModuleServiceBridge.snapshot()
             events = withContext(Dispatchers.IO) { ProbeRunner.readHookEvents(context, cap = 60) }
+            reloadResult = bridge.lastResult
             delay(2000)
         }
     }
@@ -122,6 +142,12 @@ private fun ProbeApp() {
                 summary = summary,
                 probeFile = probeFile,
                 rootAvailable = rootAvailable,
+                bridge = bridge,
+                chosenColor = chosenColor,
+                layerVisible = layerVisible,
+                reloadResult = reloadResult,
+                onColor = { chosenColor = it },
+                onToggleLayer = { layerVisible = !layerVisible },
                 onRun = {
                     running = true
                     summary = null
@@ -135,16 +161,15 @@ private fun ProbeApp() {
                             summary = buildString {
                                 appendLine("ROM：${r.rom.displayName}")
                                 appendLine("设置键命中：${r.settingsHits.size} 个")
-                                r.settingsHits.forEach { appendLine("  ${it.namespace}/${it.key} = ${it.value}") }
+                                r.settingsHits.take(10).forEach { appendLine("  ${it.namespace}/${it.key} = ${it.value}") }
                                 appendLine("AOD 宿主：" + r.hostPackages.filter { it.installed }
                                     .joinToString { "${it.packageName}(${it.versionName})" }
                                     .ifEmpty { "未发现独立宿主" })
-                                appendLine("root：${if (r.root.available) "可用" else "不可用（不影响注入主路径）"}")
-                                appendLine("模块自检：${if (r.selfCheck.lsposedActive) "已激活" else "未激活（hook 为 0 属正常）"}")
-                                appendLine("AOD 键扫描：${r.root.settingsScanLines.size} 行（root 可用时）")
+                                appendLine("root：${if (r.root.available) "可用" else "不可用"}")
+                                appendLine("模块自检：${r.selfCheck.note}")
+                                appendLine("AOD 键扫描：${r.root.settingsScanLines.size} 行")
                                 r.root.settingsScanLines.take(12).forEach { appendLine("  $it") }
                                 appendLine("hook 事件：${r.hookEvents.size} 条")
-                                appendLine("已写入：${outcome.file.absolutePath}")
                                 outcome.downloadCopy?.let { appendLine("副本：$it") }
                             }
                         } catch (t: Throwable) {
@@ -153,6 +178,15 @@ private fun ProbeApp() {
                             running = false
                         }
                     }
+                },
+                onHotReload = {
+                    val extras = Bundle().apply {
+                        putInt("color", chosenColor)
+                        putBoolean("enabled", layerVisible)
+                        putInt("thickness", 1)
+                    }
+                    ModuleServiceBridge.hotReload(context, extras)
+                    reloadResult = "已发起热重载…"
                 },
                 onExport = export@{
                     val file = probeFile ?: return@export
@@ -182,22 +216,42 @@ private fun ProbePage(
     summary: String?,
     probeFile: File?,
     rootAvailable: Boolean?,
+    bridge: ModuleServiceBridge.Snapshot,
+    chosenColor: Int,
+    layerVisible: Boolean,
+    reloadResult: String?,
+    onColor: (Int) -> Unit,
+    onToggleLayer: () -> Unit,
     onRun: () -> Unit,
+    onHotReload: () -> Unit,
     onExport: () -> Unit,
 ) {
     PageColumn {
         Text("DozeBeat · M0 探针", fontSize = 22.sp, color = Color.White)
-        Text("息屏特效可行性验证 · 0.0.1-m0", fontSize = 13.sp, color = Color(0xFF9E9E9E))
+        Text("API 102 · 息屏特效可行性验证 · 0.0.4-m0", fontSize = 13.sp, color = Color(0xFF9E9E9E))
 
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121218))) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatusRow(
-                    "LSPosed 模块",
-                    if (ModuleStatus.active) "已激活" else "未激活（去 LSPosed 启用并勾选作用域）",
-                    ModuleStatus.active,
+                    "libxposed 框架",
+                    if (bridge.connected) bridge.framework else "未连接（检查 LSPosed 是否在运行）",
+                    bridge.connected,
                 )
                 StatusRow(
-                    "root（可选增强）",
+                    "作用域",
+                    if (bridge.scope.isEmpty()) "未读取到（先启用模块）"
+                    else bridge.scope.joinToString(", "),
+                    bridge.scope.containsAll(listOf("com.android.systemui", "com.miui.aod")),
+                )
+                StatusRow(
+                    "注入目标",
+                    if (bridge.targets.isEmpty()) "当前没有运行中的宿主"
+                    else bridge.targets.joinToString { "${it.process}(${it.state})" },
+                    bridge.targets.isNotEmpty(),
+                )
+                StatusRow("注入方式", "AOD 宿主 View 树（非悬浮窗）", true)
+                StatusRow(
+                    "root（可选）",
                     when (rootAvailable) {
                         null -> "检测中…"
                         true -> "可用"
@@ -205,12 +259,50 @@ private fun ProbePage(
                     },
                     rootAvailable == true,
                 )
-                StatusRow("注入方式", "AOD 宿主 View 树（非悬浮窗）", true)
             }
         }
 
         Button(enabled = !running, modifier = Modifier.fillMaxWidth(), onClick = onRun) {
             Text(if (running) "探针运行中…" else "运行探针（生成 probe.json）")
+        }
+
+        Text("热加载", fontSize = 18.sp, color = Color.White)
+        Text(
+            "改测试层颜色 / 显隐，直接下发给运行中的 SystemUI / 万象息屏，" +
+                "不重启进程；代码级重载走 API102 hot reload。",
+            fontSize = 12.sp,
+            color = Color(0xFF9E9E9E),
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            TEST_COLORS.forEach { (name, color) ->
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color(color))
+                        .border(
+                            width = if (color == chosenColor) 3.dp else 1.dp,
+                            color = if (color == chosenColor) Color.White else Color(0x33FFFFFF),
+                            shape = CircleShape,
+                        )
+                        .clickable { onColor(color) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(name, fontSize = 10.sp, color = Color.Black.copy(alpha = 0.75f))
+                }
+            }
+            OutlinedButton(onClick = onToggleLayer) {
+                Text(if (layerVisible) "隐藏测试层" else "显示测试层")
+            }
+        }
+
+        Button(modifier = Modifier.fillMaxWidth(), onClick = onHotReload) {
+            Text("热重载注入（无需重启 SystemUI）")
+        }
+
+        reloadResult?.let {
+            Text(it, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF80CBC4))
         }
 
         summary?.let {
@@ -239,13 +331,8 @@ private fun EvidencePage(events: List<ProbeReport.HookEvent>, timeFmt: SimpleDat
         Text("hook 证据（${events.size} 条，2 秒自动刷新）", fontSize = 18.sp, color = Color.White)
         if (events.isEmpty()) {
             Text(
-                if (!ModuleStatus.active) {
-                    "暂无事件，且模块未激活。先在 LSPosed 启用 DozeBeat、勾选自身与 " +
-                        "SystemUI / 万象息屏，重启后再息屏测试。"
-                } else {
-                    "模块已激活但没有事件：确认作用域是否包含 SystemUI / com.miui.aod，" +
-                        "并重启手机让 SystemUI 重新加载模块。"
-                },
+                "暂无事件。确认 LSPosed 里 DozeBeat 已启用、作用域包含 SystemUI 与万象息屏，" +
+                    "然后重启手机让宿主重新加载模块。",
                 fontSize = 13.sp,
                 color = Color(0xFF9E9E9E),
             )
@@ -286,8 +373,8 @@ private fun GuidePage() {
         Text("M0 通过标准", fontSize = 18.sp, color = Color(0xFFFFB74D))
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1500))) {
             Text(
-                "1. 开启系统息屏显示，息屏后 AOD 顶部出现 1px 红线\n" +
-                    "2. 亮屏 / 解锁后红线立即消失，无残影\n" +
+                "1. 开启系统息屏显示，息屏后 AOD 顶部出现测试线\n" +
+                    "2. 亮屏 / 解锁后测试线立即消失，无残影\n" +
                     "3. 触摸、指纹、相机、来电全部不受影响\n" +
                     "4. hook 证据出现 attach 且无 fuse_blown\n" +
                     "5. 运行探针，把 probe.json 导出发回",
@@ -298,10 +385,10 @@ private fun GuidePage() {
             )
         }
 
-        Text("操作顺序", fontSize = 18.sp, color = Color.White)
+        Text("热加载怎么用", fontSize = 18.sp, color = Color.White)
         Text(
-            "安装 APK → LSPosed 启用 DozeBeat 并勾选 SystemUI / 万象息屏 → 重启 → " +
-                "息屏看红线 → 亮屏确认消失 → 回到本页运行探针并导出。",
+            "改颜色 / 显隐后点「热重载注入」，SystemUI 里的测试层会立即变色，不重启。" +
+                "模块 APK 升级时框架还会自动热重载（module.prop 里 autoHotReload=true）。",
             fontSize = 13.sp,
             color = Color(0xFFBDBDBD),
             lineHeight = 20.sp,
@@ -309,9 +396,10 @@ private fun GuidePage() {
 
         Text("失败时", fontSize = 18.sp, color = Color.White)
         Text(
-            "红线不出现：把 probe.json 发回，重点看 class_scan 命中与 window_added 的窗口标题；\n" +
-                "红线出现在锁屏/桌面：先在 LSPosed 停用模块并重启，这是必须修的残影问题；\n" +
-                "SystemUI 反复重启：LSPosed 会进安全模式，停用后恢复并发回日志。",
+            "框架未连接：确认 LSPosed 在运行、模块已启用；\n" +
+                "有框架但无目标：先打开一次息屏，或手动在作用域里补 com.miui.aod；\n" +
+                "有 attach 但看不到线：换颜色/加粗，再把 probe.json 发回；\n" +
+                "SystemUI 异常重启：LSPosed 会进安全模式，停用后把日志发回。",
             fontSize = 13.sp,
             color = Color(0xFFBDBDBD),
             lineHeight = 20.sp,
