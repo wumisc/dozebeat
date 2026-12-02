@@ -16,12 +16,16 @@ app/                      Android 模块壳（Compose 探针面板 + Xposed 入�
   ├─ probe/               App 侧探针：ROM / 设置键 / 宿主包 / root 视图 → probe.json
   ├─ rootbridge/          可选 root 桥（M0 只读：id / dumpsys）
   └─ ui/                  M0 探针面板（M1 替换为正式设置页）
+uikit/                    通用液态导航栏：玻璃底座（与 liquid-glass-navbar 同源）
+                          + RGBBeat Aurora 皮肤 + 宿主无关接口 LiquidNavHost
 core/                     纯 JVM 逻辑层（可单测）：ROM 识别 / AOD 键位目录 /
                           候选类目录 / probe.json 模型与序列化
                           M2 的文字采样与粒子目标计算也落在这里
 ```
 
-后续里程碑再拆 `render`（OpenGL 粒子）与 `ui-kit`，原则是**抽 RGBBeat 核心，不整包复制**。
+设置页骨架已换成 uikit 的液态导航栏（探针 / 证据 / 指引 三页），接口说明见
+[`docs/液态导航栏接口.md`](docs/液态导航栏接口.md)。后续里程碑再拆 `render`（OpenGL 粒子），
+原则是**抽 RGBBeat 核心，不整包复制**。
 
 ## M0 探针做什么
 

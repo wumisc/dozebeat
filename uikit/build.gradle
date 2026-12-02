@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+android {
+    namespace 'io.github.wumisc.liquidglass'
+    compileSdk 37
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        minSdk 26
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+
+    buildFeatures {
+        compose true
+    }
+
+    lint {
+        abortOnError false
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+    }
+}
+
+dependencies {
+    // 与 app 保持同一套 Compose 版本，避免 AAR 二进制与源码编译版本分叉
+    api 'androidx.compose.ui:ui:1.12.1'
+    api 'androidx.compose.foundation:foundation:1.12.1'
+    api 'androidx.compose.animation:animation:1.12.1'
+    api 'androidx.compose.material3:material3:1.4.0'
+    api 'androidx.compose.runtime:runtime:1.12.1'
+
+    // 玻璃物理：Miuix 的 blur 栈（内部封装 Kyant0 backdrop / lens / vibrancy）
+    api 'top.yukonga.miuix.kmp:miuix-blur:0.9.4'
+    // 折射 / 高光 / 阴影的原始实现
+    api 'io.github.kyant0:backdrop-android:2.0.1'
+    // 连续圆角胶囊形状
+    api 'io.github.kyant0:shapes:1.2.1'
+
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
+
+    testImplementation 'junit:junit:4.13.2'
+}

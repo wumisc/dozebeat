@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- 液态玻璃依赖 miuix-blur 标注 minSdk 33；本模块在 <33 时自动降级为普通半透明条，
+         不进入 AGSL / RenderEffect 路径，因此显式放开清单校验。 -->
+    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
 
     <!-- M0 探针刻意不申请任何危险权限：
          不用悬浮窗（SYSTEM_ALERT_WINDOW）、不用麦克风（RECORD_AUDIO）、
