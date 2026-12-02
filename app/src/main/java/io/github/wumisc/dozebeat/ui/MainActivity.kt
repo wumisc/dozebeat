@@ -524,6 +524,13 @@ private fun EffectPage(
             Text(if (settings.aodBurst) "每次息屏自动高潮：开" else "每次息屏自动高潮：关")
         }
 
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { onChange(settings.copy(lyricEnabled = !settings.lyricEnabled)) },
+        ) {
+            Text(if (settings.lyricEnabled) "息屏歌词（LyricInfo/媒体元数据）：开" else "息屏歌词：关")
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(modifier = Modifier.weight(1f), onClick = onApply) {
                 Text("下发到息屏")

@@ -14,6 +14,8 @@ public final class ProbeConfig {
 
     public static final String KEY_COLOR = "color";
     public static final String KEY_ENABLED = "enabled";
+    public static final String KEY_LYRIC = "lyric";
+    private static volatile boolean sLyric = true;
     public static final String KEY_THICKNESS = "thickness";
     public static final String KEY_MODE = "mode";
     public static final String KEY_TEXT = "text";
@@ -38,6 +40,8 @@ public final class ProbeConfig {
 
     public static boolean enabled() { return sEnabled; }
 
+    public static boolean lyric() { return sLyric; }
+
     public static int thicknessDp() { return sThicknessDp; }
 
     public static String mode() { return sMode; }
@@ -55,7 +59,8 @@ public final class ProbeConfig {
     /** 打包成 App 侧同款 EffectSettings，供粒子层直接消费 */
     public static io.github.wumisc.dozebeat.effect.EffectSettings toSettings() {
         return new io.github.wumisc.dozebeat.effect.EffectSettings(
-                sMode, sText, sSignature, sColor, sDensity, sEnabled, sAodBurst);
+                sMode, sText, sSignature, sColor, sDensity, sEnabled, sAodBurst,
+                sLyric);
     }
 
     /** 从热重载 extras 应用配置；null / 缺字段时保持原值 */
@@ -64,6 +69,9 @@ public final class ProbeConfig {
         try {
             if (extras.containsKey(KEY_COLOR)) {
                 sColor = extras.getInt(KEY_COLOR, sColor);
+            }
+            if (extras.containsKey(KEY_LYRIC)) {
+                sLyric = extras.getBoolean(KEY_LYRIC, sLyric);
             }
             if (extras.containsKey(KEY_ENABLED)) {
                 sEnabled = extras.getBoolean(KEY_ENABLED, sEnabled);

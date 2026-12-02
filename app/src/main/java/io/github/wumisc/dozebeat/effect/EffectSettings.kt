@@ -18,6 +18,8 @@ data class EffectSettings(
     val enabled: Boolean = true,
     /** 每次息屏进入 AOD 都自动爆一次，便于验证，不用手动点 */
     val aodBurst: Boolean = false,
+    /** 歌词模式：有正在播放的媒体且能读到歌词时，AOD 直接显示当前一句 */
+    val lyricEnabled: Boolean = true,
 ) {
     fun toBundle(): Bundle = Bundle().apply {
         putString(KEY_MODE, mode)
@@ -27,6 +29,7 @@ data class EffectSettings(
         putInt(KEY_DENSITY, density)
         putBoolean(KEY_ENABLED, enabled)
         putBoolean(KEY_AOD_BURST, aodBurst)
+        putBoolean(KEY_LYRIC, lyricEnabled)
     }
 
     companion object {
@@ -41,6 +44,7 @@ data class EffectSettings(
         const val KEY_DENSITY = "density"
         const val KEY_ENABLED = "enabled"
         const val KEY_AOD_BURST = "aodBurst"
+        const val KEY_LYRIC = "lyric"
 
         private const val PREF = "effect"
 
@@ -54,6 +58,7 @@ data class EffectSettings(
                 density = p.getInt(KEY_DENSITY, 600),
                 enabled = p.getBoolean(KEY_ENABLED, true),
                 aodBurst = p.getBoolean(KEY_AOD_BURST, false),
+                lyricEnabled = p.getBoolean(KEY_LYRIC, true),
             )
         }
 

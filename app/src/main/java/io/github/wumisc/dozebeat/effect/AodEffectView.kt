@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 19
+        const val BUILD_TAG = 20
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -141,6 +141,11 @@ class AodEffectView @JvmOverloads constructor(
     private var color = 0xFF00E5FF.toInt()
     private var density = 600
     private var aodBurst = false
+    private var lyricEnabled = true
+    private var lyricSource: LyricSource? = null
+    private var lyricLine = ""
+    private var lyricNext = ""
+    private var lastLyricCheck = 0L
 
     private var animStart = 0L
     private var running = false
@@ -202,6 +207,8 @@ class AodEffectView @JvmOverloads constructor(
         color = settings.color
         density = settings.density.coerceIn(200, 1400)
         aodBurst = settings.aodBurst
+        lyricEnabled = settings.lyricEnabled
+        if (lyricEnabled && lyricSource == null) lyricSource = LyricSource(context.applicationContext)
         dotPaint.color = color
         batchHi.color = color
         batchMid.color = color
@@ -301,6 +308,7 @@ class AodEffectView @JvmOverloads constructor(
         }
         // 首帧 buffer 未初始化时，HyperOS 合层偶尔会露出默认清屏色，先强制清透明
         canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+        if (lyricEnabled && width > 0) syncLyric()
         if (particles.isEmpty() && width > 0 && height > 0) buildParticles()
         if (particles.isEmpty()) {
             // 粒子建失败也要有时钟：AOD 的第一职责是看时间
@@ -407,7 +415,8 @@ class AodEffectView @JvmOverloads constructor(
         if (cntMid > 0) canvas.drawPoints(ptsMid, 0, cntMid * 2, batchMid)
         if (cntLow > 0) canvas.drawPoints(ptsLow, 0, cntLow * 2, batchLow)
 
-        drawArcText(canvas, w, h, fx, fy, t, orbitEnd)
+        if (!lyricEnabled) drawArcText(canvas, w, h, fx, fy, t, orbitEnd)
+        drawNextLyric(canvas, w, h)
         drawClock(canvas, w, h, now)
         drawSignature(canvas, w, h)
 
@@ -571,6 +580,36 @@ class AodEffectView @JvmOverloads constructor(
         }
     } catch (_: Throwable) {
         "无闹钟"
+    }
+
+    /**
+     * 歌词同步：换句时不重播满天星，直接把粒子放到文字位置上重新采样，
+     * 只做 0.6s 的透明度淡入，避免每句都来一次 2.4s 飞行。
+     */
+    private fun syncLyric() {
+        val snap = lyricSource?.snapshot() ?: return
+        if (snap.current == lyricLine) return
+        lyricLine = snap.current
+        lyricNext = snap.next
+        text = snap.current.take(20)
+        builtWidth = 0
+        particles.clear()
+        buildParticles()
+        animStart = SystemClock.elapsedRealtime() - STAR_MS - MORPH_MS
+        lyricFadeAt = SystemClock.elapsedRealtime()
+        emitTrace("lyric=\"" + snap.current + "\"")
+    }
+
+    private var lyricFadeAt = 0L
+
+    /** 下一句：小号、偏暗，给歌词一点"下一句要来"的预告 */
+    private fun drawNextLyric(canvas: Canvas, w: Float, h: Float) {
+        if (!lyricEnabled || lyricNext.isBlank()) return
+        infoPaint.color = color
+        infoPaint.alpha = 95
+        infoPaint.textSize = h * 0.021f
+        infoPaint.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        canvas.drawText(lyricNext.take(30), w / 2f, h * 0.705f, infoPaint)
     }
 
     private class P(val x: Float, val y: Float)

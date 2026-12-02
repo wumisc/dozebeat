@@ -135,6 +135,7 @@ public final class AodProbeHook {
 
     /** 热重载后重新挂载：同一 id 会被框架原子替换，不会叠加 */
     private static volatile long sLastInstallAt = 0L;
+    private static volatile long sLastCreateAt = 0L;
 
     /** onPackageLoaded 在 HyperOS 上会对同一宿主反复触发，5 秒内重复安装直接忽略 */
     private static boolean shouldSkipInstall() {
@@ -518,6 +519,19 @@ public final class AodProbeHook {
             HookReport.log(sModule, "attach_reuse", "mode=" + mode + " root=" + root.getClass().getName());
             return;
         }
+
+        // 建层频率闸：15 秒内同一进程只允许新建一次特效层。
+        // HyperOS 上 onPackageLoaded 会连续触发，若无限制就会每秒重建，
+        // 动画反复回到第一帧（看起来就是卡住、文字消失）。
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - sLastCreateAt < 15_000L) {
+            HookReport.log(sModule, "attach_throttle", "skip create in 15s");
+            if (existing != null) {
+                applyVisibility(existing);
+            }
+            return;
+        }
+        sLastCreateAt = nowMs;
 
         Context ctx = root.getContext();
         final Context traceCtx = ctx;
