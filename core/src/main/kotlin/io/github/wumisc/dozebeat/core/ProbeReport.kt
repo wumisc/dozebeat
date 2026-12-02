@@ -57,12 +57,22 @@ data class ProbeReport(
         val settingsScanLines: List<String> = emptyList(),
         /** 每条 root 命令的执行情况，便于判断是"没命中"还是"命令失败" */
         val diagnostics: List<String> = emptyList(),
+        /** LSPosed / libxposed 自己的日志切片：模块有没有被加载、为什么被拒，都写在这里 */
+        val hostLogLines: List<String> = emptyList(),
+        /** 宿主进程是否在跑（pidof 结果），判断"没注入"还是"进程没起" */
+        val hostPids: List<String> = emptyList(),
     )
 
     /** 模块自检：hookEvents 为 0 时先看这里 */
     data class SelfCheck(
         val lsposedActive: Boolean,
         val note: String,
+        /** 框架支持的 libxposed API 版本（<102 则本模块不会被加载） */
+        val apiVersion: Int = 0,
+        /** 框架登记的可热重载目标（可能为空，需与 injected 对照看） */
+        val targets: List<String> = emptyList(),
+        /** 宿主进程回执：这些进程真的执行到了 onPackageLoaded */
+        val injected: List<String> = emptyList(),
     )
 
     /** hook 侧（SystemUI / AOD 进程）广播回来的事件 */
@@ -126,12 +136,17 @@ data class ProbeReport(
                     strArr("powerDumpLines", root.powerDumpLines)
                     strArr("settingsScanLines", root.settingsScanLines)
                     strArr("diagnostics", root.diagnostics)
+                    strArr("hostLogLines", root.hostLogLines)
+                    strArr("hostPids", root.hostPids)
                 }
             }
             field("selfCheck") {
                 obj {
                     bool("lsposedActive", selfCheck.lsposedActive)
+                    num("apiVersion", selfCheck.apiVersion.toLong())
                     str("note", selfCheck.note)
+                    strArr("targets", selfCheck.targets)
+                    strArr("injected", selfCheck.injected)
                 }
             }
             arr("hookEvents") {

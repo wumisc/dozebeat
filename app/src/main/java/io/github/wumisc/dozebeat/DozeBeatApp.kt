@@ -1,6 +1,7 @@
 package io.github.wumisc.dozebeat
 
 import android.app.Application
+import io.github.wumisc.dozebeat.service.HostRegistry
 import io.github.wumisc.dozebeat.service.ModuleServiceBridge
 
 /**
@@ -12,5 +13,6 @@ class DozeBeatApp : Application() {
     override fun onCreate() {
         super.onCreate()
         ModuleServiceBridge.init(this)
+        HostRegistry.init(this)
     }
 }

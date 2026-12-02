@@ -44,6 +44,8 @@ public final class AodProbeHook {
 
     private static final String SYSTEMUI = "com.android.systemui";
     private static final String CONFIG_ACTION = "io.github.wumisc.dozebeat.CONFIG";
+    private static final String HELLO_ACTION = "io.github.wumisc.dozebeat.HELLO";
+    private static final String APP_PACKAGE = "io.github.wumisc.dozebeat";
     private static final int MAX_FAILURES = 8;
 
     private static int failures = 0;
@@ -79,9 +81,34 @@ public final class AodProbeHook {
         HookReport.report(appContext(cl), pkg, "rom_detected",
                 rom.getId() + " / " + rom.getDisplayName());
 
+        hello(module, cl, pkg);
         scanCandidateClasses(module, pkg, cl, rom);
         hookDreamLifecycle(module, pkg, cl);
         hookWindowManager(module, pkg, cl);
+    }
+
+    /**
+     * 注入成功回执：直接向模块 App 发一条 HELLO 广播。
+     *
+     * XposedService.runningTargets 有时是空的（框架尚未登记 / 进程刚起），
+     * 这条回执来自宿主进程本身，能确定"代码真的进来了"，也能反证"没进来"。
+     */
+    private static void hello(XposedModule module, ClassLoader cl, String pkg) {
+        try {
+            Context ctx = appContext(cl);
+            if (ctx == null) return;
+            android.content.Intent i = new android.content.Intent(HELLO_ACTION)
+                    .setPackage(APP_PACKAGE)
+                    .addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            i.putExtra("pkg", pkg);
+            i.putExtra("pid", android.os.Process.myPid());
+            i.putExtra("uid", android.os.Process.myUid());
+            i.putExtra("api", 102);
+            i.putExtra("at", System.currentTimeMillis());
+            ctx.sendBroadcast(i);
+        } catch (Throwable t) {
+            HookReport.log(module, "hello_failed", String.valueOf(t));
+        }
     }
 
     // ---------------- ROM 识别 ----------------
@@ -191,10 +218,28 @@ public final class AodProbeHook {
             final boolean dedicatedAodHost = !SYSTEMUI.equals(pkg);
             int hooked = 0;
 
+            // API102 的 hook id 是全局唯一的，一个方法一个 id：
+            // addView 有多个重载，只挑参数最多的那个（最终都会走到它），避免同 id 冲突。
+            Method addView = null;
+            Method removeView = null;
             for (Method m : wmg.getDeclaredMethods()) {
-                if ("addView".equals(m.getName())) {
+                if ("addView".equals(m.getName())
+                        && m.getParameterTypes().length >= 2
+                        && View.class.isAssignableFrom(m.getParameterTypes()[0])) {
+                    if (addView == null || m.getParameterTypes().length > addView.getParameterTypes().length) {
+                        addView = m;
+                    }
+                } else if ("removeView".equals(m.getName())
+                        && m.getParameterTypes().length == 1
+                        && View.class.isAssignableFrom(m.getParameterTypes()[0])) {
+                    removeView = m;
+                }
+            }
+
+            if (addView != null) {
+                {
                     hooked++;
-                    module.hook(m)
+                    module.hook(addView)
                             .setId("doze.wm.add")
                             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                             .intercept(chain -> {
@@ -233,9 +278,12 @@ public final class AodProbeHook {
                                 }, module);
                                 return r;
                             });
-                } else if ("removeView".equals(m.getName())) {
+                }
+            }
+            if (removeView != null) {
+                {
                     hooked++;
-                    module.hook(m)
+                    module.hook(removeView)
                             .setId("doze.wm.remove")
                             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                             .intercept(chain -> {

@@ -54,8 +54,12 @@ object ProbeRunner {
             selfCheck = io.github.wumisc.dozebeat.service.ModuleServiceBridge.snapshot().let { b ->
                 ProbeReport.SelfCheck(
                     lsposedActive = b.connected,
+                    apiVersion = b.apiVersion,
+                    targets = b.targets.map { it.process },
+                    injected = io.github.wumisc.dozebeat.service.HostRegistry.labels(),
                     note = if (b.connected) {
-                        "框架 ${b.framework}；作用域 ${b.scope.size} 个；运行目标 ${b.targets.size} 个"
+                        "框架 ${b.framework} API ${b.apiVersion}；作用域 ${b.scope.size} 个；" +
+                            "运行目标 ${b.targets.size} 个；注入回执 ${io.github.wumisc.dozebeat.service.HostRegistry.snapshot().size} 个"
                     } else {
                         "未连接到 libxposed 框架：LSPosed 未运行 / 模块未启用，hookEvents 为 0 属正常"
                     },
@@ -148,6 +152,13 @@ object ProbeRunner {
         val powerText = probe("dumpsys power") +
             probe("dumpsys deviceidle")
 
+        // 注入侧真相：logcat 里 LSPosed / libxposed 对 DozeBeat 的加载与拒绝原因
+        val logText = probe("logcat -d -t 2000 -s LSPosed libxposed XposedBridge 2>/dev/null") +
+            probe("logcat -d -t 2000 2>/dev/null | grep -i -E 'dozebeat|libxposed|lsposed'")
+
+        // 宿主到底在不在跑
+        val pidText = probe("pidof com.android.systemui") + probe("pidof com.miui.aod")
+
         // AOD 设置键自动发现：不猜键名，直接把真实的键列出来
         val settingsText = buildString {
             append(probe("settings list secure"))
@@ -162,6 +173,16 @@ object ProbeRunner {
             powerDumpLines = filterLines(powerText, POWER_KEYWORDS, 30),
             settingsScanLines = filterLines(settingsText, SETTINGS_KEYWORDS, 80),
             diagnostics = diagnostics,
+            hostLogLines = logText.lineSequence()
+                .filter { it.contains("dozebeat", true) || it.contains("libxposed", true) || it.contains("lsposed", true) }
+                .map { it.trim().take(300) }
+                .toList()
+                .takeLast(40),
+            hostPids = pidText.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .take(4)
+                .toList(),
         )
     }
 

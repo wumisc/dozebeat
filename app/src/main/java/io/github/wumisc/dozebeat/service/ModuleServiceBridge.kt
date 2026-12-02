@@ -38,6 +38,7 @@ object ModuleServiceBridge {
         val framework: String,
         val scope: List<String>,
         val targets: List<TargetInfo>,
+        val apiVersion: Int,
         val lastResult: String?,
     )
 
@@ -70,24 +71,43 @@ object ModuleServiceBridge {
     fun snapshot(): Snapshot {
         val s = service
         if (s == null) {
-            return Snapshot(false, "未连接", emptyList(), emptyList(), lastResult)
+            return Snapshot(false, "未连接", emptyList(), emptyList(), 0, lastResult)
         }
         return try {
             Snapshot(
                 connected = true,
                 framework = "${s.frameworkName} ${s.frameworkVersion}",
                 scope = s.scope ?: emptyList(),
+                apiVersion = s.apiVersion,
                 targets = (s.runningTargets ?: emptyList()).map {
                     TargetInfo(it.processName ?: "?", it.state?.name ?: "?", it.loadedVersionCode)
                 },
                 lastResult = lastResult,
             )
         } catch (t: Throwable) {
-            Snapshot(true, "读取失败：$t", emptyList(), emptyList(), lastResult)
+            Snapshot(true, "读取失败：$t", emptyList(), emptyList(), 0, lastResult)
         }
     }
 
     /** 作用域里是否同时包含 SystemUI 与万象息屏（HyperOS 注入的两条腿） */
+    /**
+     * 让宿主进程重启一次，重新走 onPackageLoaded。
+     *
+     * 只在"框架已连接但 runningTargets / 注入回执都是 0"时才有意义：
+     * LSPosed 对已运行的进程不会补注入，重启是最省事的一条路。
+     * 需要 root，SystemUI 会自己拉回来（屏幕会闪一下，正常）。
+     */
+    fun restartHosts(): String {
+        val su = io.github.wumisc.dozebeat.rootbridge.RootBridge.suPath()
+            ?: return "没有 root，无法自动重启宿主；请手动重启手机"
+        val dollar = "$"
+        val cmd = "for p in com.android.systemui com.miui.aod; do " +
+            "pid=${dollar}(pidof ${dollar}p); if [ -n \"${dollar}pid\" ]; then kill -9 ${dollar}pid; fi; done; echo restarted"
+        val r = io.github.wumisc.dozebeat.rootbridge.RootBridge.run(cmd, timeoutMs = 8000)
+        lastResult = if (r.ok) "已重启宿主进程，等 20 秒看注入目标/回执" else "重启失败：${r.output.take(120)}"
+        return lastResult!!
+    }
+
     fun hostsCovered(): Boolean = snapshot().scope.containsAll(HOSTS)
 
     /**

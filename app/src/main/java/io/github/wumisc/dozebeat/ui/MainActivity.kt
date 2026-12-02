@@ -52,6 +52,7 @@ import androidx.core.content.FileProvider
 import io.github.wumisc.dozebeat.core.ProbeReport
 import io.github.wumisc.dozebeat.probe.ProbeRunner
 import io.github.wumisc.dozebeat.rootbridge.RootBridge
+import io.github.wumisc.dozebeat.service.HostRegistry
 import io.github.wumisc.dozebeat.service.ModuleServiceBridge
 import io.github.wumisc.dozebeat.uikit.LiquidNavHost
 import io.github.wumisc.dozebeat.uikit.LiquidNavPage
@@ -117,6 +118,7 @@ private fun ProbeApp() {
     var events by remember { mutableStateOf<List<ProbeReport.HookEvent>>(emptyList()) }
     var rootAvailable by remember { mutableStateOf<Boolean?>(null) }
     var bridge by remember { mutableStateOf(ModuleServiceBridge.snapshot()) }
+    var injected by remember { mutableStateOf(HostRegistry.labels()) }
     var chosenColor by remember { mutableIntStateOf(TEST_COLORS[0].second) }
     var layerVisible by remember { mutableStateOf(true) }
     var reloadResult by remember { mutableStateOf<String?>(null) }
@@ -125,6 +127,7 @@ private fun ProbeApp() {
         rootAvailable = withContext(Dispatchers.IO) { RootBridge.available() }
         while (isActive) {
             bridge = ModuleServiceBridge.snapshot()
+            injected = HostRegistry.labels()
             events = withContext(Dispatchers.IO) { ProbeRunner.readHookEvents(context, cap = 60) }
             reloadResult = bridge.lastResult
             delay(2000)
@@ -143,6 +146,7 @@ private fun ProbeApp() {
                 probeFile = probeFile,
                 rootAvailable = rootAvailable,
                 bridge = bridge,
+                injected = injected,
                 chosenColor = chosenColor,
                 layerVisible = layerVisible,
                 reloadResult = reloadResult,
@@ -178,6 +182,9 @@ private fun ProbeApp() {
                             running = false
                         }
                     }
+                },
+                onRestartHosts = {
+                    reloadResult = ModuleServiceBridge.restartHosts()
                 },
                 onHotReload = {
                     val extras = Bundle().apply {
@@ -217,12 +224,14 @@ private fun ProbePage(
     probeFile: File?,
     rootAvailable: Boolean?,
     bridge: ModuleServiceBridge.Snapshot,
+    injected: List<String>,
     chosenColor: Int,
     layerVisible: Boolean,
     reloadResult: String?,
     onColor: (Int) -> Unit,
     onToggleLayer: () -> Unit,
     onRun: () -> Unit,
+    onRestartHosts: () -> Unit,
     onHotReload: () -> Unit,
     onExport: () -> Unit,
 ) {
@@ -234,8 +243,9 @@ private fun ProbePage(
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatusRow(
                     "libxposed 框架",
-                    if (bridge.connected) bridge.framework else "未连接（检查 LSPosed 是否在运行）",
-                    bridge.connected,
+                    if (bridge.connected) "${bridge.framework} · API ${bridge.apiVersion}"
+                    else "未连接（检查 LSPosed 是否在运行）",
+                    bridge.connected && bridge.apiVersion >= 102,
                 )
                 StatusRow(
                     "作用域",
@@ -248,6 +258,12 @@ private fun ProbePage(
                     if (bridge.targets.isEmpty()) "当前没有运行中的宿主"
                     else bridge.targets.joinToString { "${it.process}(${it.state})" },
                     bridge.targets.isNotEmpty(),
+                )
+                StatusRow(
+                    "注入回执",
+                    if (injected.isEmpty()) "还没有宿主回报（代码没进宿主进程）"
+                    else injected.joinToString(" · ") { it.substringBefore(" uid=") },
+                    injected.isNotEmpty(),
                 )
                 StatusRow("注入方式", "AOD 宿主 View 树（非悬浮窗）", true)
                 StatusRow(
@@ -264,6 +280,24 @@ private fun ProbePage(
 
         Button(enabled = !running, modifier = Modifier.fillMaxWidth(), onClick = onRun) {
             Text(if (running) "探针运行中…" else "运行探针（生成 probe.json）")
+        }
+
+        if (bridge.connected && injected.isEmpty()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1200))) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "框架已连上，但宿主里没有回执 —— 说明模块没被加载进 SystemUI。\n" +
+                            "常见原因：启用后没重启过宿主进程；框架 API 低于 102；模块作用域被改。\n" +
+                            "先重启宿主（root）再看一次，仍为空就把新 probe.json 发回。",
+                        fontSize = 12.sp,
+                        color = Color(0xFFFFCC80),
+                        lineHeight = 18.sp,
+                    )
+                    OutlinedButton(onClick = onRestartHosts) {
+                        Text("重启宿主进程（root，SystemUI 会自动恢复）")
+                    }
+                }
+            }
         }
 
         Text("热加载", fontSize = 18.sp, color = Color.White)
