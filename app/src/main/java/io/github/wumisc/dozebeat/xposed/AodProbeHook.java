@@ -412,6 +412,10 @@ public final class AodProbeHook {
         return v instanceof AodEffectView;
     }
 
+    private static Context ctxOf(View v) {
+        return v.getContext();
+    }
+
     private static void attach(View rootView, String source) {
         if (fuseBlown || !ProbeConfig.enabled() || !(rootView instanceof ViewGroup)) return;
         ViewGroup root = (ViewGroup) rootView;
@@ -420,6 +424,18 @@ public final class AodProbeHook {
 
         // 模式切换必须换 View：线上留一个"线层"或文字模式留一个"粒子层"，
         // 就是"切到文字却还是两条红杠/切回线却不出线"的根因。
+        // 另一个更隐蔽的情况：升级 APK 后 SystemUI 里挂着的还是上一版加载的旧 Class 实例，
+        // 渲染代码永远停在旧版（"加了时钟却看不到"就是这个）。类对象不一致就必须换掉。
+        Class<?> expected = EffectSettings.MODE_LINE.equals(mode)
+                ? TestLayerView.class : AodEffectView.class;
+        boolean staleClass = existing != null && existing.getClass() != expected;
+        if (staleClass) {
+            root.removeView(existing);
+            final View stale = existing;
+            LAYERS.removeIf(ref -> ref.get() == stale);
+            existing = null;
+            HookReport.report(ctxOf(root), sPkg, "layer_stale", "old=" + stale.getClass().getName());
+        }
         if (existing != null && !matchesMode(existing, mode)) {
             root.removeView(existing);
             final View stale = existing;
@@ -512,10 +528,15 @@ public final class AodProbeHook {
     }
 
     /** 扫描但不重复上报：根视图集合没变化就不写事件，避免刷爆日志 */
+    private static long sLastQuietScan = 0L;
+
     private static void scanExistingRootsQuiet(Context ctx) {
         try {
+            long now = System.currentTimeMillis();
+            if (now - sLastQuietScan < 15000L) return;
             String sig = rootSignature();
             if (sig.equals(sLastScanSig)) return;
+            sLastQuietScan = now;
             sLastScanSig = sig;
             scanExistingRoots(ctx);
         } catch (Throwable ignored) {
@@ -532,10 +553,16 @@ public final class AodProbeHook {
     }
 
     private static String rootSignature() throws Throwable {
+        // 只看"全屏候选"的类名集合：尺寸抖动、子视图增删不再触发上报，避免日志被刷爆
         StringBuilder sb = new StringBuilder();
+        int sw = 0, sh = 0;
         for (View v : currentRoots()) {
-            sb.append(v.getClass().getName()).append(':')
-              .append(v.getWidth()).append('x').append(v.getHeight()).append(';');
+            if (sw == 0) {
+                sw = v.getResources().getDisplayMetrics().widthPixels;
+                sh = v.getResources().getDisplayMetrics().heightPixels;
+            }
+            if (v.getWidth() < sw * 0.8f || v.getHeight() < sh * 0.8f) continue;
+            sb.append(v.getClass().getName()).append(';');
         }
         return sb.toString();
     }
@@ -566,7 +593,9 @@ public final class AodProbeHook {
                 seen.append(cls).append('(').append(w).append('x').append(h).append("); ");
                 if (w < sw * 0.8f || h < sh * 0.8f) continue;
                 if (!root.isShown()) continue;
-                if (root.findViewWithTag(TestLayerView.TAG_MARK) != null) continue;
+                View exist = root.findViewWithTag(TestLayerView.TAG_MARK);
+                if (exist != null && exist.getClass() == (EffectSettings.MODE_LINE.equals(ProbeConfig.mode())
+                        ? TestLayerView.class : AodEffectView.class)) continue;
                 String low = cls.toLowerCase();
                 if (low.contains("statusbar") || low.contains("navbar")
                         || low.contains("navigationbar")) continue;
@@ -575,6 +604,7 @@ public final class AodProbeHook {
                 attach(root, "existing_root");
             }
             HookReport.report(ctx, sPkg, "root_scan", seen.toString());
+            lastRootScan = System.currentTimeMillis();
         } catch (Throwable t) {
             HookReport.report(ctx, sPkg, "root_scan_failed", String.valueOf(t));
         }

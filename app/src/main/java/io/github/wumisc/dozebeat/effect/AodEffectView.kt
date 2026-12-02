@@ -82,6 +82,7 @@ class AodEffectView @JvmOverloads constructor(
     }
     private var nextAlarmText = ""
     private var lastAlarmCheck = 0L
+    private var lastClockTrace = 0L
     private val weekNames = arrayOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
 
     private class Particle {
@@ -215,7 +216,11 @@ class AodEffectView @JvmOverloads constructor(
         // 首帧 buffer 未初始化时，HyperOS 合层偶尔会露出默认清屏色，先强制清透明
         canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
         if (particles.isEmpty() && width > 0 && height > 0) buildParticles()
-        if (particles.isEmpty()) return
+        if (particles.isEmpty()) {
+            // 粒子建失败也要有时钟：AOD 的第一职责是看时间
+            drawClock(canvas, width.toFloat(), height.toFloat(), SystemClock.elapsedRealtime())
+            return
+        }
 
         val now = SystemClock.elapsedRealtime()
         if (now - lastBurnShift > 60_000L) {
@@ -347,6 +352,12 @@ class AodEffectView @JvmOverloads constructor(
         infoPaint.alpha = 115
         infoPaint.textSize = h * 0.0165f
         canvas.drawText(nextAlarmText, w / 2f, baseY + h * 0.056f, infoPaint)
+
+        // 每 60 秒落一条 trace，日志里能确认时钟这条渲染路径真的跑到了
+        if (now - lastClockTrace > 60_000L) {
+            lastClockTrace = now
+            emitTrace("clock_drawn " + timeText + " alarm=" + nextAlarmText)
+        }
     }
 
     private fun readNextAlarm(): String = try {
