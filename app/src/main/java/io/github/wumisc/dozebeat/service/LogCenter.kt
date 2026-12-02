@@ -18,6 +18,27 @@ import java.util.Locale
  */
 object LogCenter {
 
+    /**
+     * 升级后自动丢弃上一版本的事件日志。
+     *
+     * 旧版本的事件混在同一个文件里会污染排查（尤其"上一版没有 clock_drawn"这种），
+     * 每次版本号变化清一次，保证日志只反映当前这版的真实行为。
+     */
+    fun purgeIfVersionChanged(context: Context) {
+        runCatching {
+            val ver = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
+            val prefs = context.getSharedPreferences("log_meta", Context.MODE_PRIVATE)
+            if (prefs.getString("version", null) == ver) return
+            listOf(
+                io.github.wumisc.dozebeat.probe.HookEventReceiver.EVENTS_FILE,
+                io.github.wumisc.dozebeat.probe.HookEventReceiver.EVENTS_FILE + ".1",
+            ).forEach { name ->
+                runCatching { java.io.File(context.filesDir, name).delete() }
+            }
+            prefs.edit().putString("version", ver).apply()
+        }
+    }
+
     fun build(context: Context): String {
         val bridge = ModuleServiceBridge.snapshot()
         val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault())

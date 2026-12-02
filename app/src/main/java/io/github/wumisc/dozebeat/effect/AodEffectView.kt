@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 14
+        const val BUILD_TAG = 15
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -67,7 +67,7 @@ class AodEffectView @JvmOverloads constructor(
             }
         }
 
-        private const val TARGET_FPS = 12L
+        private const val TARGET_FPS = 9L
         private const val FRAME_MS = 1000L / TARGET_FPS
 
         /** 满天星 */
@@ -320,12 +320,6 @@ class AodEffectView @JvmOverloads constructor(
             dotPaint.alpha = alpha
             canvas.drawCircle(x, y, r, dotPaint)
 
-            // 绕环阶段给一点拖尾：沿运动反方向再点一个小点
-            if (t >= orbitEnd) {
-                val trail = ringPos(p, fx, fy, now - 90L)
-                dotPaint.alpha = (alpha * 0.35f).toInt()
-                canvas.drawCircle(trail.x, trail.y, r * 0.7f, dotPaint)
-            }
         }
 
         drawClock(canvas, w, h, now)

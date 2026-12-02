@@ -84,6 +84,7 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        io.github.wumisc.dozebeat.service.LogCenter.purgeIfVersionChanged(this)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(

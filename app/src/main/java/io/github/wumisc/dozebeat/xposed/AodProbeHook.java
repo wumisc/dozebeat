@@ -449,6 +449,22 @@ public final class AodProbeHook {
         ViewGroup root = (ViewGroup) rootView;
         String mode = ProbeConfig.mode();
         View existing = root.findViewWithTag(TestLayerView.TAG_MARK);
+        // 历史版本可能在同一 root 上挂过多个层：全部清掉，只保留一个
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            java.util.List<View> dup = new java.util.ArrayList<>();
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View c = vg.getChildAt(i);
+                if (c != null && TestLayerView.TAG_MARK.equals(c.getTag())) dup.add(c);
+            }
+            if (dup.size() > 1) {
+                for (int i = dup.size() - 1; i >= 0; i--) {
+                    vg.removeView(dup.get(i));
+                }
+                existing = null;
+                HookReport.report(ctxOf(root), sPkg, "layer_dup_clean", "removed=" + dup.size());
+            }
+        }
 
         // 模式切换必须换 View：线上留一个"线层"或文字模式留一个"粒子层"，
         // 就是"切到文字却还是两条红杠/切回线却不出线"的根因。
@@ -678,16 +694,20 @@ public final class AodProbeHook {
             ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent intent) {
-                    sScreenOff = Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
+                    boolean off = Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
+                    boolean changed = !sScreenStateKnown || off != sScreenOff;
+                    sScreenOff = off;
                     sScreenStateKnown = true;
-                    HookReport.report(c, sPkg, "screen_state",
-                            intent.getAction() + " screenOff=" + sScreenOff);
+                    if (changed) {
+                        HookReport.report(c, sPkg, "screen_state",
+                                intent.getAction() + " screenOff=" + sScreenOff);
+                    }
                     for (WeakReference<View> ref : LAYERS) {
                         applyVisibility(ref.get());
                     }
                     if (sScreenOff) {
                         new Handler(Looper.getMainLooper()).postDelayed(
-                                () -> scanExistingRoots(c), 900L);
+                                () -> scanExistingRootsQuiet(c), 900L);
                     }
                 }
             }, screenFilter);
