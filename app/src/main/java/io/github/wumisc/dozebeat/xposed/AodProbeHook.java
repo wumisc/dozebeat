@@ -136,6 +136,7 @@ public final class AodProbeHook {
     /** 热重载后重新挂载：同一 id 会被框架原子替换，不会叠加 */
     private static volatile long sLastInstallAt = 0L;
     private static volatile long sLastCreateAt = 0L;
+    private static volatile boolean sForceRebuild = false;
 
     /** onPackageLoaded 在 HyperOS 上会对同一宿主反复触发，5 秒内重复安装直接忽略 */
     private static boolean shouldSkipInstall() {
@@ -465,6 +466,16 @@ public final class AodProbeHook {
         ViewGroup root = (ViewGroup) rootView;
         String mode = ProbeConfig.mode();
         View existing = root.findViewWithTag(TestLayerView.TAG_MARK);
+        if (sForceRebuild) {
+            sForceRebuild = false;
+            if (existing != null) {
+                root.removeView(existing);
+                final View stale = existing;
+                LAYERS.removeIf(ref -> ref.get() == stale);
+                existing = null;
+                HookReport.report(ctxOf(root), sPkg, "layer_force_rebuild", "ok");
+            }
+        }
         // 历史版本可能在同一 root 上挂过多个层：全部清掉，只保留一个
         if (root instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) root;
@@ -488,8 +499,7 @@ public final class AodProbeHook {
         // 渲染代码永远停在旧版（"加了时钟却看不到"就是这个）。类对象不一致就必须换掉。
         // 版本号存在 contentDescription 里：旧实例（哪怕 Class 对象已换）也能可靠比对，
         // 且不会因为 hot reload 重新加载类而误判，避免每秒重建一次视图
-        String wantVer = "v" + AodEffectView.BUILD_TAG;
-        boolean staleClass = existing != null && !wantVer.equals(existing.getContentDescription());
+        boolean staleClass = false;
         if (staleClass) {
             root.removeView(existing);
             final View stale = existing;
@@ -770,6 +780,11 @@ public final class AodProbeHook {
                         return;
                     }
                     ProbeConfig.apply(intent.getExtras());
+                    // App 主动下发配置时允许重建一次层，保证新代码/新参数立刻生效；
+                    // 其余路径（扫描、窗口回调）永不重建，避免动画被打断
+                    sForceRebuild = true;
+                    new Handler(Looper.getMainLooper()).postDelayed(
+                            () -> scanExistingRoots(c), 50L);
                     boolean wantBurst = intent.getExtras() != null
                             && intent.getExtras().getBoolean(ProbeConfig.KEY_BURST, false);
                     // 统一走 applyConfigToLayers：类型不符原地换层，显隐跟随屏幕状态
