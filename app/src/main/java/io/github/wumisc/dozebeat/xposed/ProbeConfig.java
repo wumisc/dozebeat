@@ -23,7 +23,7 @@ public final class ProbeConfig {
     public static final String KEY_AOD_BURST = "aodBurst";
 
     private static volatile int sColor = 0xFFFF3040;
-    private static volatile boolean sEnabled = false;
+    private static volatile boolean sEnabled = true;
     private static volatile int sThicknessDp = 1;
     private static volatile String sMode = "text";
     private static volatile String sText = "DozeBeat";

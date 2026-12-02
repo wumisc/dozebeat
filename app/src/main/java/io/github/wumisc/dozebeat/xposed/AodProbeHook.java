@@ -4,6 +4,8 @@ import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.PowerManager;
@@ -18,6 +20,7 @@ import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.lang.reflect.Field;
 import java.util.List;
 import java.util.Map;
 
@@ -483,6 +486,55 @@ public final class AodProbeHook {
                 "reason=" + reason + " root=" + root.getClass().getName());
     }
 
+    /**
+     * 息屏后扫描 WindowManagerGlobal 里已经在的窗口根视图。
+     *
+     * HyperOS 4 的 AOD 不是新 addView 出来的（日志里只有 gxzw 指纹层），
+     * 绝大多数情况下它复用了启动时就创建好的全屏容器（NotificationShade / Keyguard 容器）。
+     * 这里把候选根视图的类名、尺寸全部回报，能挂就挂，挂不上也能从日志看出该挂哪个。
+     */
+    private static void scanExistingRoots(Context ctx) {
+        try {
+            long now = System.currentTimeMillis();
+            if (now - lastRootScan < 3000L) return;
+            lastRootScan = now;
+
+            Class<?> wmgClass = Class.forName("android.view.WindowManagerGlobal");
+            Object wmg = wmgClass.getMethod("getInstance").invoke(null);
+            Field viewsField = wmgClass.getDeclaredField("mViews");
+            viewsField.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            List<View> roots = (List<View>) viewsField.get(wmg);
+
+            int sw = ctx.getResources().getDisplayMetrics().widthPixels;
+            int sh = ctx.getResources().getDisplayMetrics().heightPixels;
+            StringBuilder seen = new StringBuilder();
+
+            for (View v : new ArrayList<>(roots)) {
+                if (!(v instanceof ViewGroup)) continue;
+                ViewGroup root = (ViewGroup) v;
+                int w = root.getWidth();
+                int h = root.getHeight();
+                String cls = root.getClass().getName();
+                seen.append(cls).append('(').append(w).append('x').append(h).append("); ");
+                if (w < sw * 0.8f || h < sh * 0.8f) continue;
+                if (!root.isShown()) continue;
+                if (root.findViewWithTag(TestLayerView.TAG_MARK) != null) continue;
+                String low = cls.toLowerCase();
+                if (low.contains("statusbar") || low.contains("navbar")
+                        || low.contains("navigationbar")) continue;
+
+                HookReport.report(ctx, sPkg, "root_scan_hit", cls + " " + w + "x" + h);
+                attach(root, "existing_root");
+            }
+            HookReport.report(ctx, sPkg, "root_scan", seen.toString());
+        } catch (Throwable t) {
+            HookReport.report(ctx, sPkg, "root_scan_failed", String.valueOf(t));
+        }
+    }
+
+    private static volatile long lastRootScan = 0L;
+
     private static boolean isScreenOn(Context ctx) {
         if (sScreenStateKnown) return !sScreenOff;
         try {
@@ -518,6 +570,10 @@ public final class AodProbeHook {
                     sScreenStateKnown = true;
                     for (WeakReference<View> ref : LAYERS) {
                         applyVisibility(ref.get());
+                    }
+                    if (sScreenOff) {
+                        new Handler(Looper.getMainLooper()).postDelayed(
+                                () -> scanExistingRoots(c), 900L);
                     }
                 }
             }, screenFilter);
