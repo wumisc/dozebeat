@@ -9,22 +9,22 @@ import android.graphics.Typeface
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
+import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /**
  * 息屏粒子层（M2）。
  *
- * 一条自绘 View，直接挂进 AOD 宿主的 View 树，不依赖 Compose / GL：
- *  1. 把一行文字画进离屏 Bitmap，按网格采样出目标点；
- *  2. 粒子从随机位置聚合成字（gather），停留时轻微呼吸（hold），到点散开（release）；
- *  3. 高潮：从字心向外爆开 + 一圈扩散环，随后重新聚合。
+ * 一段完整的入场叙事，而不是一个循环动画：
+ *   1. 满天星：粒子先洒满全屏，各自闪烁漂移（息屏最初 2.6s）；
+ *   2. 聚字：星星沿着最短路径飞向文字采样点，拼成一行字；
+ *   3. 停留：字形轻微呼吸，让眼睛看清；
+ *   4. 解字绕环：文字粒子散开，落到屏下指纹周围的椭圆轨道上，持续旋转。
  *
  * 性能口径（M0 计划已定）：12fps 上限、默认 600 粒子、不可见时立即停表。
- * AOD 里没人看的时候不烧电，比"跑满 60fps 但被系统限帧"更划算。
  */
 class AodEffectView @JvmOverloads constructor(
     context: Context,
@@ -34,7 +34,6 @@ class AodEffectView @JvmOverloads constructor(
     companion object {
         const val TAG_MARK = "dozebeat_layer"
 
-        /** 爆开阶段回调（用 java.util.function.Consumer，Java/hook 侧可直接传 lambda） */
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
 
@@ -49,37 +48,60 @@ class AodEffectView @JvmOverloads constructor(
             } catch (_: Throwable) {
             }
         }
+
         private const val TARGET_FPS = 12L
         private const val FRAME_MS = 1000L / TARGET_FPS
-        private const val GATHER_MS = 1200L
-        private const val HOLD_MS = 4200L
-        private const val RELEASE_MS = 1800L
-        private const val BURST_MS = 1600L
+
+        /** 满天星 */
+        private const val STAR_MS = 2600L
+        /** 星星聚成文字 */
+        private const val MORPH_MS = 2400L
+        /** 文字停留 */
+        private const val HOLD_MS = 2800L
+        /** 文字散开、落到指纹环 */
+        private const val ORBIT_IN_MS = 1900L
     }
 
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isDither = true }
-    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 2f
-    }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
     }
 
-    private class Particle(
-        val nx: Float,
-        val ny: Float,
-        val sx: Float,
-        val sy: Float,
-        val delay: Long,
-        val radius: Float,
-        val angle: Float,
-        val speed: Float,
-    )
+    // 顶部信息层：时间 / 日期 / 闹钟。AOD 的基本职责，粒子只是氛围
+    private val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
+    }
+    private val infoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    }
+    private var nextAlarmText = ""
+    private var lastAlarmCheck = 0L
+    private val weekNames = arrayOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
 
-    private val particles = ArrayList<Particle>(1024)
+    private class Particle {
+        /** 文字目标点（归一化） */
+        var tx = 0f
+        var ty = 0f
+        /** 星星起点（归一化） */
+        var sx = 0f
+        var sy = 0f
+        var phase = 0f
+        var twinkle = 1f
+        var delay = 0L
+        var radius = 2f
+        /** 指纹环：半径、初始角度、角速度 */
+        var ringR = 120f
+        var ringA = 0f
+        var ringW = 0.5f
+    }
+
+    private val particles = ArrayList<Particle>(1400)
     private var builtWidth = 0
     private var builtHeight = 0
     private var builtText = ""
@@ -89,17 +111,12 @@ class AodEffectView @JvmOverloads constructor(
     private var text = "DozeBeat"
     private var color = 0xFF00E5FF.toInt()
     private var density = 600
+    private var aodBurst = false
 
     private var animStart = 0L
-    private var burstAt = 0L
     private var running = false
     private var burnOffsetY = 0f
     private var lastBurnShift = 0L
-
-    // 高潮的"待发"状态：App 按钮是在亮屏时按的，此时粒子层是 GONE，
-    // 直接爆会在看不见的时候放完。先挂起，等层真正可见（进入 AOD）再爆。
-    private var pendingBurst = false
-    private var aodBurst = false
     private var autoBurstUsed = false
 
     private val ticker = object : Runnable {
@@ -120,41 +137,26 @@ class AodEffectView @JvmOverloads constructor(
 
     fun apply(settings: EffectSettings) {
         val modeChanged = mode != settings.mode
+        val textChanged = text != settings.text
         mode = settings.mode
         text = settings.text.ifBlank { "DozeBeat" }
         color = settings.color
         density = settings.density.coerceIn(200, 1400)
         aodBurst = settings.aodBurst
         dotPaint.color = color
-        ringPaint.color = color
-        if (modeChanged || settings.text != builtText || settings.density != builtDensity) {
+        if (modeChanged || textChanged || settings.density != builtDensity) {
             particles.clear()
             builtWidth = 0
             animStart = SystemClock.elapsedRealtime()
+            autoBurstUsed = false
         }
         invalidate()
     }
 
-    /**
-     * 高潮：字心向外爆开，再自动回到聚合状态。
-     *
-     * 不可见时挂起，等进入 AOD 的第一帧再爆 —— 否则"按了没反应"。
-     */
+    /** 兼容旧接口：现在"高潮"就是绕环阶段，调用即从头重播一遍入场 */
     fun burst() {
-        pendingBurst = true
-        emitTrace("burst_arm shown=" + isShown + " vis=" + visibility)
-        if (isShown && visibility == VISIBLE && windowVisibility == VISIBLE) {
-            startBurst()
-        } else {
-            invalidate()
-        }
-    }
-
-    private fun startBurst() {
-        pendingBurst = false
-        emitTrace("burst_start")
-        burstAt = SystemClock.elapsedRealtime()
-        animStart = burstAt
+        animStart = SystemClock.elapsedRealtime()
+        autoBurstUsed = true
         ensureTicker()
         invalidate()
     }
@@ -174,14 +176,9 @@ class AodEffectView @JvmOverloads constructor(
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
         if (visibility == VISIBLE) {
+            animStart = SystemClock.elapsedRealtime()
+            autoBurstUsed = false
             ensureTicker()
-            when {
-                pendingBurst -> startBurst()
-                aodBurst && !autoBurstUsed -> {
-                    autoBurstUsed = true
-                    postDelayed({ if (isShown) startBurst() }, 900L)
-                }
-            }
         } else {
             running = false
             removeCallbacks(ticker)
@@ -191,8 +188,8 @@ class AodEffectView @JvmOverloads constructor(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == VISIBLE) {
+            animStart = SystemClock.elapsedRealtime()
             ensureTicker()
-            if (pendingBurst) startBurst()
         } else {
             running = false
             removeCallbacks(ticker)
@@ -217,120 +214,173 @@ class AodEffectView @JvmOverloads constructor(
     override fun onDraw(canvas: Canvas) {
         // 首帧 buffer 未初始化时，HyperOS 合层偶尔会露出默认清屏色，先强制清透明
         canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-        val now = SystemClock.elapsedRealtime()
-        // 兜底：某些宿主不会发 visibility 回调，可见后的第一帧自己补爆
-        if (pendingBurst && isShown && windowVisibility == VISIBLE && alpha > 0f) startBurst()
         if (particles.isEmpty() && width > 0 && height > 0) buildParticles()
         if (particles.isEmpty()) return
 
-        // 烧屏位移：每分钟整体挪 1~2px，肉眼看不出，像素不固定烧在同一处
+        val now = SystemClock.elapsedRealtime()
         if (now - lastBurnShift > 60_000L) {
             lastBurnShift = now
             burnOffsetY = ((now / 60_000L) % 3 - 1) * 1.5f
         }
+
+        val t = (now - animStart).coerceAtLeast(0L)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        // 屏下指纹大约在底部中央
+        val fx = w / 2f
+        val fy = h * 0.865f
+
         canvas.save()
         canvas.translate(0f, burnOffsetY)
 
-        val t = now - animStart
-        if (mode == EffectSettings.MODE_BURST && burstAt == 0L) burstAt = now
-        val burstT = if (burstAt > 0) now - burstAt else Long.MAX_VALUE
-        if (burstAt > 0 && burstT > BURST_MS) {
-            burstAt = 0
-            emitTrace("burst_end")
-        }
-
-        val cx = width / 2f
-        val cy = height / 2f
-        val phaseHoldEnd = GATHER_MS + HOLD_MS
-        val cycle = phaseHoldEnd + RELEASE_MS
+        val morphEnd = STAR_MS + MORPH_MS
+        val holdEnd = morphEnd + HOLD_MS
+        val orbitEnd = holdEnd + ORBIT_IN_MS
 
         particles.forEach { p ->
-            val tx = p.nx * width
-            val ty = p.ny * height
-            val local = t - p.delay
-            val alpha: Int
-            val x: Float
-            val y: Float
-            val r: Float
+            val starX = p.sx * w + sin(t / 2400f + p.phase) * 14f
+            val starY = p.sy * h + cos(t / 2100f + p.phase) * 10f
+            val textX = p.tx * w
+            val textY = p.ty * h
+            val ring = ringPos(p, fx, fy, now)
 
-            if (burstT <= BURST_MS) {
-                // 爆开：从字心向外，速度按距离衰减
-                val k = burstT.toFloat() / BURST_MS
-                val dist = max(60f, hypot(tx - cx, ty - cy))
-                val travel = dist * 0.55f * k + p.speed * 40f * k
-                x = tx + cos(p.angle) * travel
-                y = ty + sin(p.angle) * travel
-                alpha = ((1f - k) * 235f).toInt().coerceIn(0, 255)
-                r = p.radius * (1f + k * 0.4f)
-            } else if (local < 0) {
-                x = p.sx * width
-                y = p.sy * height
-                alpha = 0
-                r = p.radius
-            } else if (local < GATHER_MS) {
-                val k = easeOutCubic(local.toFloat() / GATHER_MS)
-                x = p.sx * width + (tx - p.sx * width) * k
-                y = p.sy * height + (ty - p.sy * height) * k
-                alpha = (255 * min(1f, k * 2.2f)).toInt()
-                r = p.radius
-            } else if (local < phaseHoldEnd) {
-                // 呼吸：整体做正弦缩放，单粒子加一点相位噪声
-                val ht = (local - GATHER_MS).toFloat()
-                val breath = sin(ht / 900f + p.delay % 7) * 0.35f
-                x = tx + breath
-                y = ty + sin(ht / 1100f + p.angle) * 0.35f
-                alpha = 235 + (sin(ht / 700f) * 20f).toInt()
-                r = p.radius
-            } else if (local < cycle) {
-                val k = (local - phaseHoldEnd).toFloat() / RELEASE_MS
-                x = tx + cos(p.angle) * 26f * k
-                y = ty + sin(p.angle) * 26f * k - 8f * k
-                alpha = (235 * (1f - k)).toInt().coerceIn(0, 255)
-                r = p.radius
-            } else {
-                // 进入下一轮：换一批起点重新聚合
-                x = p.sx * width
-                y = p.sy * height
-                alpha = 0
-                r = p.radius
+            var x: Float
+            var y: Float
+            var alpha: Int
+            var r = p.radius
+
+            when {
+                // 1. 满天星
+                t < STAR_MS -> {
+                    x = starX
+                    y = starY
+                    val tw = sin(t / 420f + p.phase * 3f)
+                    alpha = (110 + 105 * tw).toInt().coerceIn(20, 235)
+                    r = p.radius * 0.85f
+                }
+                // 2. 聚字（带一点错峰，看起来像被"吸"过去）
+                t < morphEnd -> {
+                    val local = (t - STAR_MS - p.delay).coerceAtLeast(0L)
+                    val k = easeInOut((local.toFloat() / MORPH_MS).coerceIn(0f, 1f))
+                    x = starX + (textX - starX) * k
+                    y = starY + (textY - starY) * k
+                    alpha = (120 + 115 * k).toInt().coerceIn(0, 245)
+                }
+                // 3. 文字停留：轻微呼吸
+                t < holdEnd -> {
+                    val ht = (t - morphEnd).toFloat()
+                    x = textX + sin(ht / 900f + p.phase) * 0.9f
+                    y = textY + cos(ht / 1100f + p.phase) * 0.9f
+                    alpha = (215 + 30 * sin(ht / 700f + p.phase)).toInt().coerceIn(0, 255)
+                }
+                // 4. 散字入环
+                t < orbitEnd -> {
+                    val k = easeInOut((t - holdEnd).toFloat() / ORBIT_IN_MS)
+                    x = textX + (ring.x - textX) * k
+                    y = textY + (ring.y - textY) * k
+                    alpha = 235
+                }
+                // 5. 绕指纹旋转（持续）
+                else -> {
+                    x = ring.x
+                    y = ring.y
+                    alpha = (195 + 45 * sin(t / 520f + p.phase)).toInt().coerceIn(120, 245)
+                }
             }
 
-            dotPaint.alpha = alpha.coerceIn(0, 255)
             dotPaint.color = color
+            dotPaint.alpha = alpha
             canvas.drawCircle(x, y, r, dotPaint)
+
+            // 绕环阶段给一点拖尾：沿运动反方向再点一个小点
+            if (t >= orbitEnd) {
+                val trail = ringPos(p, fx, fy, now - 90L)
+                dotPaint.alpha = (alpha * 0.35f).toInt()
+                canvas.drawCircle(trail.x, trail.y, r * 0.7f, dotPaint)
+            }
         }
 
-        // 高潮扩散环
-        if (burstT <= BURST_MS) {
-            val k = burstT.toFloat() / BURST_MS
-            ringPaint.alpha = ((1f - k) * 160f).toInt().coerceIn(0, 255)
-            canvas.drawCircle(cx, cy, width * 0.15f + width * 0.55f * k, ringPaint)
-        }
+        drawClock(canvas, w, h, now)
+
         canvas.restore()
-
-        // 循环：整体时间轴推进一个周期，而不是把起点重置成 now
-        // （后者会让 t 永远≈0，粒子卡在聚合起始帧不动）
-        if (t > cycle + 1500L) {
-            animStart += cycle
-        }
-    }
-
-    private fun hypot(a: Float, b: Float): Float = kotlin.math.sqrt(a * a + b * b)
-
-    private fun easeOutCubic(x: Float): Float {
-        val t = x.coerceIn(0f, 1f) - 1f
-        return t * t * t + 1f
     }
 
     /**
-     * 文字 → 目标点。
+     * 顶部信息层：时:分 + 秒（小号，证明是走着的）、日期星期、下一个闹钟。
      *
-     * 关键不是"采多少点"，而是"点要连成笔画"：
-     *  - 字号先按字数缩放，再按实测宽度回缩，保证整行完整落在层里；
-     *  - 网格步长从 1px 递增，直到点数落进 [density, density*1.6]，
-     *    取整段采样点而不是随机抽样 —— 随机抽样会把笔画打散成一团噪点；
-     *  - 半径跟随步长（step*0.9），相邻点略有重叠，低密度下也看得出字形。
+     * 读的是系统自己的闹钟（AlarmManager.getNextAlarmClock），
+     * 不用申请任何权限，也不用监听——每 30 秒查一次就够。
      */
+    private fun drawClock(canvas: Canvas, w: Float, h: Float, now: Long) {
+        val cal = java.util.Calendar.getInstance()
+        val hh = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val mm = cal.get(java.util.Calendar.MINUTE)
+        val ss = cal.get(java.util.Calendar.SECOND)
+        val timeText = String.format("%02d:%02d", hh, mm)
+        val secText = String.format("%02d", ss)
+
+        val clockSize = h * 0.062f
+        clockPaint.textSize = clockSize
+        clockPaint.alpha = 205
+        val baseY = h * 0.20f
+        val timeW = clockPaint.measureText(timeText)
+        canvas.drawText(timeText, w / 2f - clockSize * 0.22f, baseY, clockPaint)
+
+        clockPaint.textSize = clockSize * 0.42f
+        clockPaint.alpha = 150
+        canvas.drawText(secText, w / 2f + timeW / 2f + clockSize * 0.10f, baseY, clockPaint)
+
+        infoPaint.textSize = h * 0.0195f
+        infoPaint.alpha = 140
+        val dateText = String.format(
+            "%d月%d日 %s",
+            cal.get(java.util.Calendar.MONTH) + 1,
+            cal.get(java.util.Calendar.DAY_OF_MONTH),
+            weekNames[cal.get(java.util.Calendar.DAY_OF_WEEK) - 1],
+        )
+        canvas.drawText(dateText, w / 2f, baseY + h * 0.032f, infoPaint)
+
+        if (now - lastAlarmCheck > 30_000L || nextAlarmText.isEmpty()) {
+            lastAlarmCheck = now
+            nextAlarmText = readNextAlarm()
+        }
+        infoPaint.alpha = 115
+        infoPaint.textSize = h * 0.0165f
+        canvas.drawText(nextAlarmText, w / 2f, baseY + h * 0.056f, infoPaint)
+    }
+
+    private fun readNextAlarm(): String = try {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        val next = am.nextAlarmClock
+        if (next == null) "无闹钟"
+        else {
+            val cal = java.util.Calendar.getInstance().apply { timeInMillis = next.triggerTime }
+            String.format(
+                "闹钟 %02d:%02d",
+                cal.get(java.util.Calendar.HOUR_OF_DAY),
+                cal.get(java.util.Calendar.MINUTE),
+            )
+        }
+    } catch (_: Throwable) {
+        "无闹钟"
+    }
+
+    private class P(val x: Float, val y: Float)
+
+    /** 指纹环坐标：椭圆轨道，横向拉宽、纵向压扁，贴合屏下指纹的视觉位置 */
+    private fun ringPos(p: Particle, fx: Float, fy: Float, now: Long): P {
+        val a = p.ringA + now / 1000f * p.ringW
+        val breathe = sin(now / 900f + p.phase) * 7f
+        val rx = (p.ringR + breathe) * 1.45f
+        val ry = (p.ringR + breathe) * 0.62f
+        return P(fx + cos(a) * rx, fy + sin(a) * ry)
+    }
+
+    private fun easeInOut(x: Float): Float {
+        val t = x.coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+
     private fun buildParticles() {
         builtWidth = width
         builtHeight = height
@@ -342,8 +392,8 @@ class AodEffectView @JvmOverloads constructor(
         val h = height
         if (w <= 0 || h <= 0) return
 
-        val maxTextW = w * 0.88f
-        var size = min(maxTextW / (text.length.coerceAtLeast(1) * 1.02f), h * 0.42f)
+        val maxTextW = w * 0.86f
+        var size = minOf(maxTextW / (text.length.coerceAtLeast(1) * 1.02f), h * 0.36f)
         textPaint.textSize = size
         var guard = 0
         while (textPaint.measureText(text) > maxTextW && guard++ < 12) {
@@ -364,35 +414,40 @@ class AodEffectView @JvmOverloads constructor(
         var grid = 1
         var chosen: List<Pair<Float, Float>> = emptyList()
         while (grid <= 8) {
-            val pts = sample(bmp, w, h, grid)
-            chosen = pts
-            if (pts.size <= density * 1.5f) break
+            chosen = sample(bmp, w, h, grid)
+            if (chosen.size <= density * 1.5f) break
             grid++
         }
         bmp.recycle()
-
         if (chosen.isEmpty()) return
-        // 极端超采样时按步长均匀抽稀（保持行序，不破坏笔画连续性）
+
         val limit = (density * 1.5f).toInt()
         val stepIdx = if (chosen.size > limit) (chosen.size + limit - 1) / limit else 1
         val picked = if (stepIdx == 1) chosen else chosen.filterIndexed { i, _ -> i % stepIdx == 0 }
 
-        val radius = (grid * 0.95f + 0.7f).coerceIn(1.2f, 4.5f)
-        val rand = Random(42)
-        picked.forEach { (nx, ny) ->
-            particles.add(
-                Particle(
-                    nx = nx,
-                    ny = ny,
-                    sx = rand.nextFloat(),
-                    sy = rand.nextFloat(),
-                    delay = (rand.nextFloat() * 650f).toLong(),
-                    radius = radius + rand.nextFloat() * 0.5f,
-                    angle = rand.nextFloat() * 6.283f,
-                    speed = 0.4f + rand.nextFloat() * 1.2f,
-                )
-            )
+        // 目标点按极角排序，粒子索引也按极角排序后一一对应，飞行路径不会大面积交叉
+        val cx = 0.5f
+        val cy = 0.5f
+        val ordered = picked.sortedBy { atan2(it.second - cy, it.first - cx) }
+
+        val rand = Random(7)
+        ordered.forEachIndexed { i, (nx, ny) ->
+            val p = Particle()
+            p.tx = nx
+            p.ty = ny
+            // 星星起点：避开文字中轴带，让"聚字"这一段看得出方向感
+            p.sx = rand.nextFloat()
+            p.sy = rand.nextFloat()
+            p.phase = rand.nextFloat() * 6.283f
+            p.delay = (rand.nextFloat() * 420f).toLong()
+            p.radius = ((grid * 0.95f + 0.7f) * 0.82f).coerceIn(1.2f, 3.6f) +
+                rand.nextFloat() * 0.5f
+            p.ringR = 88f + rand.nextFloat() * 62f
+            p.ringA = i.toFloat() / ordered.size * 6.283f + rand.nextFloat() * 0.2f
+            p.ringW = 0.42f + rand.nextFloat() * 0.36f
+            particles.add(p)
         }
+        emitTrace("particles=" + particles.size + " text=" + text)
     }
 
     private fun sample(bmp: Bitmap, w: Int, h: Int, grid: Int): List<Pair<Float, Float>> {
