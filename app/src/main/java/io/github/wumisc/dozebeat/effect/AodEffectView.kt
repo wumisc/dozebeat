@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 21
+        const val BUILD_TAG = 22
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -71,13 +71,13 @@ class AodEffectView @JvmOverloads constructor(
         private const val FRAME_MS = 1000L / TARGET_FPS
 
         /** 满天星 */
-        private const val STAR_MS = 2600L
+        private const val STAR_MS = 1800L
         /** 星星聚成文字 */
-        private const val MORPH_MS = 2400L
+        private const val MORPH_MS = 1500L
         /** 文字停留 */
-        private const val HOLD_MS = 2800L
+        private const val HOLD_MS = 2200L
         /** 文字散开、落到指纹环 */
-        private const val ORBIT_IN_MS = 1900L
+        private const val ORBIT_IN_MS = 1200L
     }
 
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { isDither = true }
@@ -168,6 +168,7 @@ class AodEffectView @JvmOverloads constructor(
             if (now - lastFrameAt >= interval) {
                 lastFrameAt = now
                 invalidate()
+                (parent as? android.view.View)?.invalidate()
             }
             android.view.Choreographer.getInstance().postFrameCallback(this)
         }
@@ -269,6 +270,7 @@ class AodEffectView @JvmOverloads constructor(
         if (running) return
         running = true
         lastFrameAt = 0L
+        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
         try {
             android.view.Choreographer.getInstance().postFrameCallback(frameCallback)
         } catch (_: Throwable) {
@@ -340,8 +342,8 @@ class AodEffectView @JvmOverloads constructor(
         var cntMid = 0
         var cntLow = 0
         particles.forEach { p ->
-            val starX = p.sx * w + sin(t / 2400f + p.phase) * 14f
-            val starY = p.sy * h + cos(t / 2100f + p.phase) * 10f
+            val starX = p.sx * w + sin(t / 900f + p.phase) * 26f
+            val starY = p.sy * h + cos(t / 780f + p.phase) * 18f
             val textX = p.tx * w
             val textY = p.ty * h
             val ring = ringPos(p, fx, fy, now)
@@ -356,7 +358,7 @@ class AodEffectView @JvmOverloads constructor(
                 t < STAR_MS -> {
                     x = starX
                     y = starY
-                    val tw = sin(t / 420f + p.phase * 3f)
+                    val tw = sin(t / 240f + p.phase * 3f)
                     alpha = (110 + 105 * tw).toInt().coerceIn(20, 235)
                     r = p.radius * 0.85f
                 }
@@ -690,13 +692,13 @@ class AodEffectView @JvmOverloads constructor(
             p.sx = rand.nextFloat()
             p.sy = rand.nextFloat()
             p.phase = rand.nextFloat() * 6.283f
-            p.delay = (rand.nextFloat() * 420f).toLong()
+            p.delay = (rand.nextFloat() * 260f).toLong()
             p.radius = ((grid * 0.95f + 0.7f) * 0.82f).coerceIn(1.2f, 3.6f) +
                 rand.nextFloat() * 0.5f
             p.toRing = rand.nextFloat() > 0.38f
             p.ringR = 88f + rand.nextFloat() * 62f
             p.ringA = i.toFloat() / ordered.size * 6.283f + rand.nextFloat() * 0.2f
-            p.ringW = 0.42f + rand.nextFloat() * 0.36f
+            p.ringW = 0.95f + rand.nextFloat() * 0.55f
             particles.add(p)
         }
         emitTrace("particles=" + particles.size + " text=" + text)
