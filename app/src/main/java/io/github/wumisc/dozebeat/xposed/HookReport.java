@@ -36,6 +36,7 @@ final class HookReport {
             if (ctx == null) return;
             Intent i = new Intent(ACTION);
             i.setPackage(SELF_PKG);
+            i.addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
             i.putExtra("process", process);
             i.putExtra("event", event);
             i.putExtra("detail", detail == null ? "" :

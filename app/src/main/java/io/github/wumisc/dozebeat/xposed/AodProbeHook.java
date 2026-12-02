@@ -26,6 +26,8 @@ import io.github.libxposed.api.XposedModule;
 import io.github.wumisc.dozebeat.core.AodKeyCatalog;
 import io.github.wumisc.dozebeat.core.CandidateClasses;
 import io.github.wumisc.dozebeat.core.RomId;
+import io.github.wumisc.dozebeat.effect.AodEffectView;
+import io.github.wumisc.dozebeat.effect.EffectSettings;
 
 /**
  * M0 探针 hook（libxposed API 102 版）。
@@ -51,7 +53,7 @@ public final class AodProbeHook {
     private static int failures = 0;
     private static volatile boolean fuseBlown = false;
     private static volatile boolean receiverRegistered = false;
-    private static final List<WeakReference<TestLayerView>> LAYERS = new ArrayList<>();
+    private static final List<WeakReference<View>> LAYERS = new ArrayList<>();
 
     private static volatile XposedModule sModule;
     private static volatile String sPkg = "";
@@ -321,31 +323,47 @@ public final class AodProbeHook {
         if (fuseBlown || !ProbeConfig.enabled() || !(rootView instanceof ViewGroup)) return;
         ViewGroup root = (ViewGroup) rootView;
         View existing = root.findViewWithTag(TestLayerView.TAG_MARK);
+        String mode = ProbeConfig.mode();
         if (existing != null) {
-            // 热重载后同一窗口复用旧层：直接按新配置重绘，避免叠加
-            existing.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
+            // 热重载 / 配置变更后复用同一层：按新配置重绘，绝不叠加
+            if (existing instanceof AodEffectView) {
+                ((AodEffectView) existing).apply(ProbeConfig.toSettings());
+                existing.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
+            } else {
+                existing.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
+            }
             existing.requestLayout();
             existing.invalidate();
+            HookReport.log(sModule, "attach_reuse", "mode=" + mode + " root=" + root.getClass().getName());
             return;
         }
 
         Context ctx = root.getContext();
-        TestLayerView layer = new TestLayerView(ctx);
+        View layer;
         ViewGroup.LayoutParams lp;
-        int height = Math.max(1, ProbeConfig.thicknessDp());
-        if (root instanceof FrameLayout) {
-            lp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.TOP);
+        if (EffectSettings.MODE_LINE.equals(mode)) {
+            layer = new TestLayerView(ctx);
+            int height = Math.max(1, ProbeConfig.thicknessDp());
+            lp = (root instanceof FrameLayout)
+                    ? new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height, Gravity.TOP)
+                    : new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height);
         } else {
-            lp = new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height);
+            AodEffectView fx = new AodEffectView(ctx);
+            fx.apply(ProbeConfig.toSettings());
+            layer = fx;
+            lp = (root instanceof FrameLayout)
+                    ? new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT, Gravity.TOP)
+                    : new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT);
         }
         layer.setVisibility(isScreenOn(ctx) ? View.GONE : View.VISIBLE);
         root.addView(layer, lp);
         LAYERS.add(new WeakReference<>(layer));
         registerConfigReceiver(ctx);
-        HookReport.log(sModule, "attach", "source=" + source
+        HookReport.log(sModule, "attach", "source=" + source + " mode=" + mode
                 + " root=" + root.getClass().getName() + " children=" + root.getChildCount());
-        HookReport.report(ctx, sPkg, "attach", "source=" + source
+        HookReport.report(ctx, sPkg, "attach", "source=" + source + " mode=" + mode
                 + " root=" + root.getClass().getName() + " children=" + root.getChildCount());
     }
 
@@ -381,17 +399,27 @@ public final class AodProbeHook {
                 @Override
                 public void onReceive(Context c, Intent intent) {
                     ProbeConfig.apply(intent.getExtras());
-                    for (WeakReference<TestLayerView> ref : LAYERS) {
-                        TestLayerView v = ref.get();
+                    long burstSeq = intent.getExtras() == null ? 0L
+                            : intent.getExtras().getBoolean(ProbeConfig.KEY_BURST, false)
+                            ? System.currentTimeMillis() : 0L;
+                    for (WeakReference<View> ref : LAYERS) {
+                        View v = ref.get();
                         if (v == null) continue;
+                        if (v instanceof AodEffectView) {
+                            AodEffectView fx = (AodEffectView) v;
+                            fx.apply(ProbeConfig.toSettings());
+                            if (burstSeq > 0) fx.burst();
+                        } else if (v instanceof TestLayerView) {
+                            ((TestLayerView) v).setLayerColor(ProbeConfig.color());
+                            v.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
+                            v.requestLayout();
+                        }
                         v.setVisibility(ProbeConfig.enabled() ? View.VISIBLE : View.GONE);
-                        v.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
-                        v.requestLayout();
                         v.invalidate();
                     }
                     HookReport.log(sModule, "config_applied",
-                            "color=#" + Integer.toHexString(ProbeConfig.color())
-                                    + " enabled=" + ProbeConfig.enabled());
+                            "mode=" + ProbeConfig.mode() + " text=" + ProbeConfig.text()
+                                    + " color=#" + Integer.toHexString(ProbeConfig.color()));
                 }
             }, filter, receiverFlags());
             receiverRegistered = true;

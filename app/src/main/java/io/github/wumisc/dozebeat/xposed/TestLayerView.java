@@ -14,7 +14,7 @@ import android.view.View;
  */
 final class TestLayerView extends View {
 
-    static final String TAG_MARK = "dozebeat_m0_test_layer";
+    static final String TAG_MARK = "dozebeat_layer";
 
     TestLayerView(Context context) {
         super(context);
@@ -24,8 +24,14 @@ final class TestLayerView extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
     }
 
+    private int layerColor = ProbeConfig.color();
+
+    void setLayerColor(int color) {
+        this.layerColor = color;
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
-        canvas.drawColor(ProbeConfig.color());
+        canvas.drawColor(layerColor != 0 ? layerColor : ProbeConfig.color());
     }
 }

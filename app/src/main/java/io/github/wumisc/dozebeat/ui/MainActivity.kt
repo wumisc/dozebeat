@@ -24,11 +24,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -48,8 +50,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import io.github.wumisc.dozebeat.core.ProbeReport
+import io.github.wumisc.dozebeat.effect.AodEffectView
+import io.github.wumisc.dozebeat.effect.EffectSettings
 import io.github.wumisc.dozebeat.probe.ProbeRunner
 import io.github.wumisc.dozebeat.rootbridge.RootBridge
 import io.github.wumisc.dozebeat.service.HostRegistry
@@ -95,8 +100,17 @@ class MainActivity : ComponentActivity() {
 
 private val PAGES = listOf(
     LiquidNavPage("probe", "探针", Icons.Filled.PlayArrow),
+    LiquidNavPage("effect", "特效", Icons.Filled.Star),
     LiquidNavPage("evidence", "证据", Icons.Filled.List),
     LiquidNavPage("guide", "指引", Icons.Filled.Info),
+)
+
+private val EFFECT_COLORS = listOf(
+    0xFF00E5FF.toInt() to "冰蓝",
+    0xFF7C4DFF.toInt() to "紫",
+    0xFFFFB300.toInt() to "琥珀",
+    0xFF00E676.toInt() to "青绿",
+    0xFFFF5252.toInt() to "珊瑚",
 )
 
 private val TEST_COLORS = listOf(
@@ -122,6 +136,7 @@ private fun ProbeApp() {
     var chosenColor by remember { mutableIntStateOf(TEST_COLORS[0].second) }
     var layerVisible by remember { mutableStateOf(true) }
     var reloadResult by remember { mutableStateOf<String?>(null) }
+    var effect by remember { mutableStateOf(EffectSettings.load(context)) }
 
     LaunchedEffect(Unit) {
         rootAvailable = withContext(Dispatchers.IO) { RootBridge.available() }
@@ -211,7 +226,25 @@ private fun ProbeApp() {
                 },
             )
 
-            1 -> EvidencePage(events = events, timeFmt = timeFmt)
+            1 -> EffectPage(
+                settings = effect,
+                onChange = {
+                    effect = it
+                    EffectSettings.save(context, it)
+                },
+                onApply = {
+                    EffectSettings.save(context, effect)
+                    ModuleServiceBridge.hotReload(context, effect.toBundle())
+                    reloadResult = "已下发特效配置：" + effect.text
+                },
+                onBurst = {
+                    val b = effect.toBundle().apply { putBoolean("burst", true) }
+                    ModuleServiceBridge.hotReload(context, b)
+                    reloadResult = "已下发高潮"
+                },
+            )
+
+            2 -> EvidencePage(events = events, timeFmt = timeFmt)
             else -> GuidePage()
         }
     }
@@ -356,6 +389,98 @@ private fun ProbePage(
                 Text("导出 probe.json")
             }
         }
+    }
+}
+
+@Composable
+private fun EffectPage(
+    settings: EffectSettings,
+    onChange: (EffectSettings) -> Unit,
+    onApply: () -> Unit,
+    onBurst: () -> Unit,
+) {
+    PageColumn {
+        Text("息屏粒子文字", fontSize = 22.sp, color = Color.White)
+        Text("输一行字 → 离屏采样 → 粒子聚合成字 → 呼吸 → 散开，支持中文", fontSize = 13.sp, color = Color(0xFF9E9E9E))
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(190.dp)
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                .background(Color.Black)
+                .border(1.dp, Color(0x22FFFFFF), androidx.compose.foundation.shape.RoundedCornerShape(18.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx -> AodEffectView(ctx) },
+                update = { view -> view.apply(settings) },
+            )
+        }
+
+        OutlinedTextField(
+            value = settings.text,
+            onValueChange = { v -> onChange(settings.copy(text = v.take(12))) },
+            label = { Text("息屏文字（最多 12 字）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        OutlinedTextField(
+            value = settings.signature,
+            onValueChange = { v -> onChange(settings.copy(signature = v.take(20))) },
+            label = { Text("个性签名（小字，可留空）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Text("颜色", fontSize = 13.sp, color = Color(0xFF9E9E9E))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            EFFECT_COLORS.forEach { (c, name) ->
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color(c))
+                        .border(
+                            width = if (c == settings.color) 3.dp else 1.dp,
+                            color = if (c == settings.color) Color.White else Color(0x33FFFFFF),
+                            shape = CircleShape,
+                        )
+                        .clickable { onChange(settings.copy(color = c)) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(name, fontSize = 9.sp, color = Color.Black.copy(alpha = 0.7f))
+                }
+            }
+        }
+
+        Text("粒子密度：${settings.density}", fontSize = 13.sp, color = Color(0xFF9E9E9E))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf(300, 600, 900).forEach { d ->
+                OutlinedButton(onClick = { onChange(settings.copy(density = d)) }) {
+                    Text(if (settings.density == d) "• $d" else "$d", fontSize = 12.sp)
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(modifier = Modifier.weight(1f), onClick = onApply) {
+                Text("下发到息屏")
+            }
+            OutlinedButton(onClick = onBurst) {
+                Text("高潮")
+            }
+        }
+
+        Text(
+            "下发只是把配置广播给已经注入的宿主，不重启 SystemUI；" +
+                "息屏后才会看到效果（亮屏时粒子层自动隐藏）。",
+            fontSize = 12.sp,
+            color = Color(0xFF9E9E9E),
+            lineHeight = 18.sp,
+        )
     }
 }
 

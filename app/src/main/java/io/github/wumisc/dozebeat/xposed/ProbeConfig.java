@@ -15,10 +15,20 @@ public final class ProbeConfig {
     public static final String KEY_COLOR = "color";
     public static final String KEY_ENABLED = "enabled";
     public static final String KEY_THICKNESS = "thickness";
+    public static final String KEY_MODE = "mode";
+    public static final String KEY_TEXT = "text";
+    public static final String KEY_SIGNATURE = "signature";
+    public static final String KEY_DENSITY = "density";
+    public static final String KEY_BURST = "burst";
 
     private static volatile int sColor = 0xFFFF3040;
     private static volatile boolean sEnabled = true;
     private static volatile int sThicknessDp = 1;
+    private static volatile String sMode = "text";
+    private static volatile String sText = "DozeBeat";
+    private static volatile String sSignature = "";
+    private static volatile int sDensity = 600;
+    private static volatile long sBurstSeq = 0L;
 
     private ProbeConfig() { }
 
@@ -27,6 +37,22 @@ public final class ProbeConfig {
     public static boolean enabled() { return sEnabled; }
 
     public static int thicknessDp() { return sThicknessDp; }
+
+    public static String mode() { return sMode; }
+
+    public static String text() { return sText; }
+
+    public static String signature() { return sSignature; }
+
+    public static int density() { return sDensity; }
+
+    public static long burstSeq() { return sBurstSeq; }
+
+    /** 打包成 App 侧同款 EffectSettings，供粒子层直接消费 */
+    public static io.github.wumisc.dozebeat.effect.EffectSettings toSettings() {
+        return new io.github.wumisc.dozebeat.effect.EffectSettings(
+                sMode, sText, sSignature, sColor, sDensity, sEnabled);
+    }
 
     /** 从热重载 extras 应用配置；null / 缺字段时保持原值 */
     public static void apply(Bundle extras) {
@@ -37,6 +63,21 @@ public final class ProbeConfig {
             }
             if (extras.containsKey(KEY_ENABLED)) {
                 sEnabled = extras.getBoolean(KEY_ENABLED, sEnabled);
+            }
+            if (extras.containsKey(KEY_MODE)) {
+                sMode = extras.getString(KEY_MODE, sMode);
+            }
+            if (extras.containsKey(KEY_TEXT)) {
+                sText = extras.getString(KEY_TEXT, sText);
+            }
+            if (extras.containsKey(KEY_SIGNATURE)) {
+                sSignature = extras.getString(KEY_SIGNATURE, sSignature);
+            }
+            if (extras.containsKey(KEY_DENSITY)) {
+                sDensity = Math.max(200, Math.min(1400, extras.getInt(KEY_DENSITY, sDensity)));
+            }
+            if (extras.getBoolean(KEY_BURST, false)) {
+                sBurstSeq = System.currentTimeMillis();
             }
             if (extras.containsKey(KEY_THICKNESS)) {
                 int t = extras.getInt(KEY_THICKNESS, sThicknessDp);

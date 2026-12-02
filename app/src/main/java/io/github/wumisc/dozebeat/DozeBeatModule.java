@@ -26,6 +26,14 @@ public class DozeBeatModule extends XposedModule {
 
     private static final String TAG = "DozeBeat";
 
+    /** 只对 AOD 宿主注入：SystemUI（doze/dream 基线）与万象息屏（HyperOS 独立宿主） */
+    private static final java.util.Set<String> HOST_PACKAGES = new java.util.HashSet<>(java.util.Arrays.asList(
+            "com.android.systemui", "com.miui.aod"));
+
+    private static final java.util.Set<String> HOST_PROCESSES = new java.util.HashSet<>(java.util.Arrays.asList(
+            "com.android.systemui", "com.miui.aod"));
+
+
     /** 当前进程的包名（onPackageLoaded 里记录，供热重载时复用） */
     private static String sPackageName = "";
 
@@ -47,8 +55,14 @@ public class DozeBeatModule extends XposedModule {
     public void onPackageLoaded(XposedModuleInterface.PackageLoadedParam param) {
         try {
             String pkg = param.getPackageName();
-            sPackageName = pkg;
-            AodProbeHook.install(this, pkg, param.getDefaultClassLoader());
+            String proc = processName();
+            // API102 会对进程里每个已加载的包各回调一次（含 "android" 这种框架包），
+            // 只认宿主进程/宿主包，避免把探针挂到无关包上、让注入回执变成 "android"。
+            if (!HOST_PACKAGES.contains(pkg) && !HOST_PROCESSES.contains(proc)) {
+                return;
+            }
+            sPackageName = HOST_PACKAGES.contains(pkg) ? pkg : proc;
+            AodProbeHook.install(this, sPackageName, param.getDefaultClassLoader());
         } catch (Throwable t) {
             // 宿主是 SystemUI：入口异常绝不能冒泡，否则重启循环 → 框架安全模式
             try {
@@ -92,6 +106,17 @@ public class DozeBeatModule extends XposedModule {
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "onHotReloaded failed: " + t);
         }
+    }
+
+    /** 当前进程名；拿不到就回退到已记录包名，保证注入仍能继续 */
+    private static String processName() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object cur = at.getMethod("currentProcessName").invoke(null);
+            if (cur instanceof String) return (String) cur;
+        } catch (Throwable ignored) {
+        }
+        return sPackageName;
     }
 
     /** 供 hook 侧写日志：统一走框架日志，不依赖 android.util.Log 的 tag 过滤 */
