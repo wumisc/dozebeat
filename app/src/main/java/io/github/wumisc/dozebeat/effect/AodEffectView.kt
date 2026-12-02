@@ -33,6 +33,22 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
+
+        /** 爆开阶段回调（用 java.util.function.Consumer，Java/hook 侧可直接传 lambda） */
+        @Volatile
+        private var traceSink: java.util.function.Consumer<String>? = null
+
+        @JvmStatic
+        fun setTrace(consumer: java.util.function.Consumer<String>?) {
+            traceSink = consumer
+        }
+
+        internal fun emitTrace(msg: String) {
+            try {
+                traceSink?.accept(msg)
+            } catch (_: Throwable) {
+            }
+        }
         private const val TARGET_FPS = 12L
         private const val FRAME_MS = 1000L / TARGET_FPS
         private const val GATHER_MS = 1200L
@@ -126,6 +142,7 @@ class AodEffectView @JvmOverloads constructor(
      */
     fun burst() {
         pendingBurst = true
+        emitTrace("burst_arm shown=" + isShown + " vis=" + visibility)
         if (isShown && visibility == VISIBLE && windowVisibility == VISIBLE) {
             startBurst()
         } else {
@@ -135,6 +152,7 @@ class AodEffectView @JvmOverloads constructor(
 
     private fun startBurst() {
         pendingBurst = false
+        emitTrace("burst_start")
         burstAt = SystemClock.elapsedRealtime()
         animStart = burstAt
         ensureTicker()
@@ -214,7 +232,10 @@ class AodEffectView @JvmOverloads constructor(
         val t = now - animStart
         if (mode == EffectSettings.MODE_BURST && burstAt == 0L) burstAt = now
         val burstT = if (burstAt > 0) now - burstAt else Long.MAX_VALUE
-        if (burstAt > 0 && burstT > BURST_MS) burstAt = 0
+        if (burstAt > 0 && burstT > BURST_MS) {
+            burstAt = 0
+            emitTrace("burst_end")
+        }
 
         val cx = width / 2f
         val cy = height / 2f

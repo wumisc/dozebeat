@@ -47,8 +47,14 @@ public final class AodProbeHook {
     private static final String SYSTEMUI = "com.android.systemui";
     private static final String CONFIG_ACTION = "io.github.wumisc.dozebeat.CONFIG";
     private static final String HELLO_ACTION = "io.github.wumisc.dozebeat.HELLO";
+    private static final String HIDE_ACTION = "io.github.wumisc.dozebeat.HIDE";
     private static final String APP_PACKAGE = "io.github.wumisc.dozebeat";
     private static final int MAX_FAILURES = 8;
+
+    private static final String[] BAD_WINDOWS = {
+            "statusbar", "status_bar", "notification", "navbar", "navigationbar",
+            "keyguard", "recents", "assist", "volume", "toast", "inputmethod"};
+
 
     private static int failures = 0;
     private static volatile boolean fuseBlown = false;
@@ -64,6 +70,41 @@ public final class AodProbeHook {
         sModule = module;
         sPkg = pkg;
         installInternal(module, pkg, cl);
+    }
+
+    /**
+     * 统一应用当前配置到已挂载的层（广播和框架热重载两条路都走这里）。
+     * 这样即使广播被 ROM 拦掉，只要热重载能到，颜色/文字/高潮也能生效。
+     */
+    public static void applyConfigToLayers(boolean burst) {
+        for (WeakReference<View> ref : new ArrayList<>(LAYERS)) {
+            View v = ref.get();
+            if (v == null) continue;
+            try {
+                if (!matchesMode(v, ProbeConfig.mode())) {
+                    ViewGroup parent = (v.getParent() instanceof ViewGroup)
+                            ? (ViewGroup) v.getParent() : null;
+                    if (parent != null) {
+                        parent.removeView(v);
+                        LAYERS.remove(ref);
+                        attach(parent, "config_retype");
+                    }
+                    continue;
+                }
+                if (v instanceof AodEffectView) {
+                    AodEffectView fx = (AodEffectView) v;
+                    fx.apply(ProbeConfig.toSettings());
+                    if (burst) fx.burst();
+                } else {
+                    v.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
+                    v.requestLayout();
+                }
+                v.setVisibility(ProbeConfig.enabled() && !isScreenOn(v.getContext())
+                        ? View.VISIBLE : View.GONE);
+                v.invalidate();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     /** 热重载后重新挂载：同一 id 会被框架原子替换，不会叠加 */
@@ -265,11 +306,20 @@ public final class AodProbeHook {
                                         type = lp.type;
                                     }
                                     String desc = (title + " " + root.getClass().getName()).toLowerCase();
+                                    // 硬黑名单：状态栏 / 通知栏 / 导航栏 / 锁屏 / 最近任务
+                                    // 这些窗口一旦被挂上全屏层，就是"半屏红条"这种事故。
+                                    for (String bad : BAD_WINDOWS) {
+                                        if (desc.contains(bad)) {
+                                            HookReport.log(module, "attach_skip", "bad_window=" + desc);
+                                            return;
+                                        }
+                                    }
                                     boolean keyword = false;
                                     for (String k : CandidateClasses.INSTANCE.getWindowKeywords()) {
                                         if (desc.contains(k)) { keyword = true; break; }
                                     }
                                     if (!dedicatedAodHost && !keyword) return;
+                                    if (dedicatedAodHost && desc.contains("statusbar")) return;
                                     HookReport.log(module, "window_added",
                                             "type=" + type + " title=" + title
                                                     + " root=" + root.getClass().getName());
@@ -319,19 +369,35 @@ public final class AodProbeHook {
 
     // ---------------- 测试层挂载 ----------------
 
+    private static boolean matchesMode(View v, String mode) {
+        if (EffectSettings.MODE_LINE.equals(mode)) return v instanceof TestLayerView;
+        return v instanceof AodEffectView;
+    }
+
     private static void attach(View rootView, String source) {
         if (fuseBlown || !ProbeConfig.enabled() || !(rootView instanceof ViewGroup)) return;
         ViewGroup root = (ViewGroup) rootView;
-        View existing = root.findViewWithTag(TestLayerView.TAG_MARK);
         String mode = ProbeConfig.mode();
+        View existing = root.findViewWithTag(TestLayerView.TAG_MARK);
+
+        // 模式切换必须换 View：线上留一个"线层"或文字模式留一个"粒子层"，
+        // 就是"切到文字却还是两条红杠/切回线却不出线"的根因。
+        if (existing != null && !matchesMode(existing, mode)) {
+            root.removeView(existing);
+            final View stale = existing;
+            LAYERS.removeIf(ref -> ref.get() == stale);
+            existing = null;
+            HookReport.log(sModule, "layer_retype", "old -> " + mode);
+        }
+
         if (existing != null) {
-            // 热重载 / 配置变更后复用同一层：按新配置重绘，绝不叠加
             if (existing instanceof AodEffectView) {
                 ((AodEffectView) existing).apply(ProbeConfig.toSettings());
                 existing.getLayoutParams().height = ViewGroup.LayoutParams.MATCH_PARENT;
             } else {
                 existing.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
             }
+            existing.setVisibility(isScreenOn(existing.getContext()) ? View.GONE : View.VISIBLE);
             existing.requestLayout();
             existing.invalidate();
             HookReport.log(sModule, "attach_reuse", "mode=" + mode + " root=" + root.getClass().getName());
@@ -339,6 +405,7 @@ public final class AodProbeHook {
         }
 
         Context ctx = root.getContext();
+        final Context traceCtx = ctx;
         View layer;
         ViewGroup.LayoutParams lp;
         if (EffectSettings.MODE_LINE.equals(mode)) {
@@ -349,6 +416,7 @@ public final class AodProbeHook {
                     : new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height);
         } else {
             AodEffectView fx = new AodEffectView(ctx);
+            AodEffectView.setTrace(msg -> HookReport.report(traceCtx, sPkg, "burst_trace", msg));
             fx.apply(ProbeConfig.toSettings());
             layer = fx;
             lp = (root instanceof FrameLayout)
@@ -394,28 +462,47 @@ public final class AodProbeHook {
     private static void registerConfigReceiver(Context ctx) {
         if (receiverRegistered) return;
         try {
-            IntentFilter filter = new IntentFilter(CONFIG_ACTION);
+            IntentFilter screenFilter = new IntentFilter();
+            screenFilter.addAction(Intent.ACTION_SCREEN_ON);
+            screenFilter.addAction(Intent.ACTION_SCREEN_OFF);
             ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent intent) {
-                    ProbeConfig.apply(intent.getExtras());
-                    boolean wantBurst = intent.getExtras() != null
-                            && intent.getExtras().getBoolean(ProbeConfig.KEY_BURST, false);
+                    boolean off = Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
                     for (WeakReference<View> ref : LAYERS) {
                         View v = ref.get();
                         if (v == null) continue;
-                        if (v instanceof AodEffectView) {
-                            AodEffectView fx = (AodEffectView) v;
-                            fx.apply(ProbeConfig.toSettings());
-                            if (wantBurst) fx.burst();
-                        } else if (v instanceof TestLayerView) {
-                            ((TestLayerView) v).setLayerColor(ProbeConfig.color());
-                            v.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
-                            v.requestLayout();
-                        }
-                        v.setVisibility(ProbeConfig.enabled() ? View.VISIBLE : View.GONE);
-                        v.invalidate();
+                        v.setVisibility(off && ProbeConfig.enabled() ? View.VISIBLE : View.GONE);
                     }
+                }
+            }, screenFilter);
+            IntentFilter filter = new IntentFilter(CONFIG_ACTION);
+            filter.addAction(HIDE_ACTION);
+            ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent intent) {
+                    if (HIDE_ACTION.equals(intent.getAction())) {
+                        // 急停：把已经挂上的层从窗口里摘掉，不依赖宿主重启
+                        for (WeakReference<View> ref : new ArrayList<>(LAYERS)) {
+                            View v = ref.get();
+                            if (v == null) continue;
+                            try {
+                                if (v.getParent() instanceof ViewGroup) {
+                                    ((ViewGroup) v.getParent()).removeView(v);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        LAYERS.clear();
+                        HookReport.log(sModule, "hide_all", "layers cleared");
+                        HookReport.report(c.getApplicationContext(), sPkg, "hide_all", "layers cleared");
+                        return;
+                    }
+                    ProbeConfig.apply(intent.getExtras());
+                    boolean wantBurst = intent.getExtras() != null
+                            && intent.getExtras().getBoolean(ProbeConfig.KEY_BURST, false);
+                    // 统一走 applyConfigToLayers：类型不符原地换层，显隐跟随屏幕状态
+                    applyConfigToLayers(wantBurst);
                     HookReport.log(sModule, "config_applied",
                             "mode=" + ProbeConfig.mode() + " text=" + ProbeConfig.text()
                                     + " color=#" + Integer.toHexString(ProbeConfig.color())

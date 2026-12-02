@@ -81,6 +81,8 @@ public class DozeBeatModule extends XposedModule {
         try {
             Bundle extras = param.getExtras();
             ProbeConfig.apply(extras);
+            boolean burst = extras != null && extras.getBoolean(ProbeConfig.KEY_BURST, false);
+            AodProbeHook.applyConfigToLayers(burst);
             log(Log.INFO, TAG, "hot reloading in " + sPackageName
                     + " color=#" + Integer.toHexString(ProbeConfig.color())
                     + " enabled=" + ProbeConfig.enabled());
@@ -100,6 +102,7 @@ public class DozeBeatModule extends XposedModule {
     public void onHotReloaded(XposedModuleInterface.HotReloadedParam param) {
         try {
             ProbeConfig.apply(param.getExtras());
+            AodProbeHook.applyConfigToLayers(false);
             log(Log.INFO, TAG, "hot reloaded in " + param.getProcessName()
                     + " extras=" + (param.getExtras() == null ? "null" : param.getExtras().keySet()));
             AodProbeHook.reinstall(this, sPackageName, getClass().getClassLoader());

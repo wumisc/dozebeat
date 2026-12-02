@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +59,7 @@ import io.github.wumisc.dozebeat.effect.EffectSettings
 import io.github.wumisc.dozebeat.probe.ProbeRunner
 import io.github.wumisc.dozebeat.rootbridge.RootBridge
 import io.github.wumisc.dozebeat.service.HostRegistry
+import io.github.wumisc.dozebeat.service.LogCenter
 import io.github.wumisc.dozebeat.service.ModuleServiceBridge
 import io.github.wumisc.dozebeat.uikit.LiquidNavHost
 import io.github.wumisc.dozebeat.uikit.LiquidNavPage
@@ -199,6 +201,9 @@ private fun ProbeApp() {
                         }
                     }
                 },
+                onHideAll = {
+                    reloadResult = ModuleServiceBridge.hideAll(context)
+                },
                 onRestartHosts = {
                     reloadResult = ModuleServiceBridge.restartHosts()
                 },
@@ -247,7 +252,19 @@ private fun ProbeApp() {
                 },
             )
 
-            2 -> EvidencePage(events = events, timeFmt = timeFmt)
+            2 -> EvidencePage(
+                events = events,
+                timeFmt = timeFmt,
+                onCopyLog = {
+                    val text = LogCenter.build(context)
+                    val ok = LogCenter.copy(context, text)
+                    Toast.makeText(
+                        context,
+                        if (ok) "日志已复制，可直接粘贴发回" else "复制失败，检查剪贴板权限",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+            )
             else -> GuidePage()
         }
     }
@@ -267,6 +284,7 @@ private fun ProbePage(
     onColor: (Int) -> Unit,
     onToggleLayer: () -> Unit,
     onRun: () -> Unit,
+    onHideAll: () -> Unit,
     onRestartHosts: () -> Unit,
     onHotReload: () -> Unit,
     onExport: () -> Unit,
@@ -369,6 +387,9 @@ private fun ProbePage(
 
         Button(modifier = Modifier.fillMaxWidth(), onClick = onHotReload) {
             Text("热重载注入（无需重启 SystemUI）")
+        }
+        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onHideAll) {
+            Text("立即清除特效层（状态栏/桌面出现异常色块时点这个）")
         }
 
         reloadResult?.let {
@@ -500,9 +521,22 @@ private fun EffectPage(
 }
 
 @Composable
-private fun EvidencePage(events: List<ProbeReport.HookEvent>, timeFmt: SimpleDateFormat) {
+private fun EvidencePage(
+    events: List<ProbeReport.HookEvent>,
+    timeFmt: SimpleDateFormat,
+    onCopyLog: () -> Unit,
+) {
     PageColumn {
         Text("hook 证据（${events.size} 条，2 秒自动刷新）", fontSize = 18.sp, color = Color.White)
+
+        Button(modifier = Modifier.fillMaxWidth(), onClick = onCopyLog) {
+            Text("复制日志到剪贴板")
+        }
+        Text(
+            "日志含框架状态、注入回执、宿主进程与最近事件，直接粘贴发回即可定位。",
+            fontSize = 12.sp,
+            color = Color(0xFF9E9E9E),
+        )
         if (events.isEmpty()) {
             Text(
                 "暂无事件。确认 LSPosed 里 DozeBeat 已启用、作用域包含 SystemUI 与万象息屏，" +

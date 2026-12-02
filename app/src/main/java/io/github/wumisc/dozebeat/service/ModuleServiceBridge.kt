@@ -108,6 +108,21 @@ object ModuleServiceBridge {
         return lastResult!!
     }
 
+    /** 急停：让宿主把已挂上的特效层全部摘掉（不重启 SystemUI） */
+    fun hideAll(context: Context): String {
+        var hit = 0
+        for (pkg in HOSTS) {
+            try {
+                val i = android.content.Intent("io.github.wumisc.dozebeat.HIDE").setPackage(pkg)
+                context.sendBroadcast(i)
+                hit++
+            } catch (_: Throwable) {
+            }
+        }
+        lastResult = "已请求清除特效层（$hit 个宿主）"
+        return lastResult!!
+    }
+
     fun hostsCovered(): Boolean = snapshot().scope.containsAll(HOSTS)
 
     /**
