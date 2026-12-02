@@ -90,6 +90,10 @@ public final class AodProbeHook {
             HookReport.log(module, "install_skip", "empty pkg");
             return;
         }
+        if (shouldSkipInstall()) {
+            HookReport.log(module, "install_skip", "debounce 5s");
+            return;
+        }
         sModule = module;
         sPkg = pkg;
         installInternal(module, pkg, cl);
@@ -130,7 +134,18 @@ public final class AodProbeHook {
     }
 
     /** 热重载后重新挂载：同一 id 会被框架原子替换，不会叠加 */
+    private static volatile long sLastInstallAt = 0L;
+
+    /** onPackageLoaded 在 HyperOS 上会对同一宿主反复触发，5 秒内重复安装直接忽略 */
+    private static boolean shouldSkipInstall() {
+        long now = System.currentTimeMillis();
+        if (now - sLastInstallAt < 5000L) return true;
+        sLastInstallAt = now;
+        return false;
+    }
+
     public static void reinstall(XposedModule module, String pkg, ClassLoader cl) {
+        sLastInstallAt = System.currentTimeMillis();
         sModule = module;
         sPkg = pkg;
         HookReport.log(module, "hot_reload_reinstall", "pkg=" + pkg + " cl=" + cl);
