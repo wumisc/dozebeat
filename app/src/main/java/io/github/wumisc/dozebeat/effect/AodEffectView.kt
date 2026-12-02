@@ -34,6 +34,9 @@ class AodEffectView @JvmOverloads constructor(
     companion object {
         const val TAG_MARK = "dozebeat_layer"
 
+        /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
+        const val BUILD_TAG = 14
+
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
 
@@ -151,6 +154,9 @@ class AodEffectView @JvmOverloads constructor(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         setBackgroundColor(Color.TRANSPARENT)
     }
+
+    /** 当前实例的渲染版本，hook 侧据此判断是否需要重建 */
+    fun buildTag(): Int = BUILD_TAG
 
     fun apply(settings: EffectSettings) {
         val modeChanged = mode != settings.mode
@@ -461,7 +467,8 @@ class AodEffectView @JvmOverloads constructor(
         bmp.recycle()
         if (chosen.isEmpty()) return
 
-        val limit = (density * 1.5f).toInt()
+        // 严格不超过 density：1343 个点在 12fps 下已经开始掉帧，宁可疏一点
+        val limit = density
         val stepIdx = if (chosen.size > limit) (chosen.size + limit - 1) / limit else 1
         val picked = if (stepIdx == 1) chosen else chosen.filterIndexed { i, _ -> i % stepIdx == 0 }
 

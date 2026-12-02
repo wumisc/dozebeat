@@ -427,9 +427,12 @@ public final class AodProbeHook {
                     int[] loc = new int[2];
                     v.getLocationOnScreen(loc);
                     android.util.DisplayMetrics dm = v.getResources().getDisplayMetrics();
-                    AodEffectView.setFingerprintCenter(
-                            (loc[0] + v.getWidth() / 2f) / dm.widthPixels,
-                            (loc[1] + v.getHeight() / 2f) / dm.heightPixels);
+                    float nx = (loc[0] + v.getWidth() / 2f) / dm.widthPixels;
+                    float ny = (loc[1] + v.getHeight() / 2f) / dm.heightPixels;
+                    AodEffectView.setFingerprintCenter(nx, ny);
+                    HookReport.report(v.getContext(), sPkg, "fod_measure",
+                            "x=" + nx + " y=" + ny + " screen=" + dm.widthPixels + "x" + dm.heightPixels
+                                    + " loc=" + loc[0] + "," + loc[1]);
                 } catch (Throwable ignored) {
                 }
             }, 300L);
@@ -451,9 +454,10 @@ public final class AodProbeHook {
         // 就是"切到文字却还是两条红杠/切回线却不出线"的根因。
         // 另一个更隐蔽的情况：升级 APK 后 SystemUI 里挂着的还是上一版加载的旧 Class 实例，
         // 渲染代码永远停在旧版（"加了时钟却看不到"就是这个）。类对象不一致就必须换掉。
-        Class<?> expected = EffectSettings.MODE_LINE.equals(mode)
-                ? TestLayerView.class : AodEffectView.class;
-        boolean staleClass = existing != null && existing.getClass() != expected;
+        // 版本号存在 contentDescription 里：旧实例（哪怕 Class 对象已换）也能可靠比对，
+        // 且不会因为 hot reload 重新加载类而误判，避免每秒重建一次视图
+        String wantVer = "v" + AodEffectView.BUILD_TAG;
+        boolean staleClass = existing != null && !wantVer.equals(existing.getContentDescription());
         if (staleClass) {
             root.removeView(existing);
             final View stale = existing;
@@ -496,6 +500,7 @@ public final class AodProbeHook {
                     : new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height);
         } else {
             AodEffectView fx = new AodEffectView(ctx);
+            fx.setContentDescription("v" + AodEffectView.BUILD_TAG);
             AodEffectView.setTrace(msg -> HookReport.report(traceCtx, sPkg, "burst_trace", msg));
             fx.apply(ProbeConfig.toSettings());
             layer = fx;
@@ -622,8 +627,13 @@ public final class AodProbeHook {
                 if (exist != null && exist.getClass() == (EffectSettings.MODE_LINE.equals(ProbeConfig.mode())
                         ? TestLayerView.class : AodEffectView.class)) continue;
                 String low = cls.toLowerCase();
+                // 指纹动画/快速唤起窗口也是全屏，但坐标系和图层被系统缩放、还带模糊，
+                // 挂上去就是"粒子变成一片糊斑、环偏到别处"——只允许通知栏容器承载特效
                 if (low.contains("statusbar") || low.contains("navbar")
-                        || low.contains("navigationbar")) continue;
+                        || low.contains("navigationbar")
+                        || low.contains("gxzw") || low.contains("biometrics")
+                        || low.contains("quick_open")) continue;
+                if (!low.contains("notificationshade") && !low.contains("shade")) continue;
 
                 HookReport.report(ctx, sPkg, "root_scan_hit", cls + " " + w + "x" + h);
                 attach(root, "existing_root");
