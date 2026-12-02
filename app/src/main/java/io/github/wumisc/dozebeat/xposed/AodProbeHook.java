@@ -53,7 +53,8 @@ public final class AodProbeHook {
 
     private static final String[] BAD_WINDOWS = {
             "statusbar", "status_bar", "notification", "navbar", "navigationbar",
-            "keyguard", "recents", "assist", "volume", "toast", "inputmethod"};
+            "keyguard", "recents", "assist", "volume", "toast", "inputmethod",
+            "splash", "starting", "launcher"};
 
 
     private static int failures = 0;
@@ -66,6 +67,8 @@ public final class AodProbeHook {
      * HyperOS 收到通知时 AOD 会"亮一下"，isInteractive() 在 true/false 之间抖，
      * 按它算可见性会出现整屏闪一下。广播是离散事件，不会抖。
      */
+    private static volatile int seenWindows = 0;
+
     private static volatile boolean sScreenOff = false;
     private static volatile boolean sScreenStateKnown = false;
 
@@ -80,6 +83,10 @@ public final class AodProbeHook {
     private AodProbeHook() { }
 
     public static void install(XposedModule module, String pkg, ClassLoader cl) {
+        if (pkg == null || pkg.isEmpty()) {
+            HookReport.log(module, "install_skip", "empty pkg");
+            return;
+        }
         sModule = module;
         sPkg = pkg;
         installInternal(module, pkg, cl);
@@ -127,8 +134,18 @@ public final class AodProbeHook {
         installInternal(module, pkg, cl);
     }
 
+    private static volatile String sInstalledPkg = "";
+    private static volatile long sInstalledAt = 0L;
+
     private static void installInternal(XposedModule module, String pkg, ClassLoader cl) {
         if (fuseBlown) return;
+        long now = System.currentTimeMillis();
+        if (pkg.equals(sInstalledPkg) && now - sInstalledAt < 3000L) {
+            HookReport.log(module, "install_skip", "duplicate within 3s: " + pkg);
+            return;
+        }
+        sInstalledPkg = pkg;
+        sInstalledAt = now;
         HookReport.log(module, "module_loaded", "pkg=" + pkg + " cl=" + cl);
 
         RomId rom = detectRom();
@@ -318,6 +335,12 @@ public final class AodProbeHook {
                                         type = lp.type;
                                     }
                                     String desc = (title + " " + root.getClass().getName()).toLowerCase();
+                                    if (seenWindows < 40) {
+                                        seenWindows++;
+                                        HookReport.report(root.getContext(), pkg, "window_seen",
+                                                "type=" + type + " title=" + title
+                                                        + " root=" + root.getClass().getName());
+                                    }
                                     // 硬黑名单：状态栏 / 通知栏 / 导航栏 / 锁屏 / 最近任务
                                     // 这些窗口一旦被挂上全屏层，就是"半屏红条"这种事故。
                                     for (String bad : BAD_WINDOWS) {
@@ -330,8 +353,7 @@ public final class AodProbeHook {
                                     for (String k : CandidateClasses.INSTANCE.getWindowKeywords()) {
                                         if (desc.contains(k)) { keyword = true; break; }
                                     }
-                                    if (!dedicatedAodHost && !keyword) return;
-                                    if (dedicatedAodHost && desc.contains("statusbar")) return;
+                                    if (!keyword) return;
                                     HookReport.log(module, "window_added",
                                             "type=" + type + " title=" + title
                                                     + " root=" + root.getClass().getName());
