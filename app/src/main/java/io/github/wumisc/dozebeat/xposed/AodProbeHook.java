@@ -701,7 +701,11 @@ public final class AodProbeHook {
      * 动态注册，只在本进程存活期间有效。
      */
     private static void registerConfigReceiver(Context ctx) {
-        if (receiverRegistered) return;
+        // 跨 classloader 世代去重：静态字段每个世代各一份，用 System properties 做进程级标记，
+        // 否则每代都注册一次广播接收器，一次息屏能触发十几轮扫描+挂载（rebuild 风暴）
+        String regKey = "dozebeat.recv." + android.os.Process.myPid();
+        if (receiverRegistered || System.getProperty(regKey) != null) return;
+        System.setProperty(regKey, "1");
         try {
             IntentFilter screenFilter = new IntentFilter();
             screenFilter.addAction(Intent.ACTION_SCREEN_ON);

@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 17
+        const val BUILD_TAG = 18
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -391,6 +391,7 @@ class AodEffectView @JvmOverloads constructor(
         if (cntMid > 0) canvas.drawPoints(ptsMid, 0, cntMid * 2, batchMid)
         if (cntLow > 0) canvas.drawPoints(ptsLow, 0, cntLow * 2, batchLow)
 
+        drawArcText(canvas, w, h, fx, fy, t, orbitEnd)
         drawClock(canvas, w, h, now)
         drawSignature(canvas, w, h)
 
@@ -444,6 +445,49 @@ class AodEffectView @JvmOverloads constructor(
         if (now - lastClockTrace > 60_000L) {
             lastClockTrace = now
             emitTrace("clock_drawn " + timeText + " alarm=" + nextAlarmText)
+        }
+    }
+
+    /**
+     * 文字环绕指纹：把整行字按字距铺在指纹环外沿的弧上，整体缓慢旋转。
+     *
+     * 粒子散开绕环之后才出现，和粒子同色，形成"外圈文字 + 内圈粒子"的双层结构。
+     */
+    private fun drawArcText(
+        canvas: Canvas,
+        w: Float,
+        h: Float,
+        fx: Float,
+        fy: Float,
+        t: Long,
+        orbitEnd: Long,
+    ) {
+        if (t < orbitEnd) return
+        val chars = text.take(24)
+        if (chars.isEmpty()) return
+        val fade = ((t - orbitEnd).toFloat() / 1200f).coerceIn(0f, 1f)
+
+        val radius = h * 0.135f
+        val baseDeg = -90f + (t / 1000f) * 9f
+        val spanDeg = minOf(150f, chars.length * 8.4f)
+        val stepDeg = if (chars.length > 1) spanDeg / (chars.length - 1) else 0f
+
+        textPaint.color = color
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.textSize = h * 0.03f
+        textPaint.alpha = (200 * fade).toInt().coerceIn(0, 255)
+        textPaint.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+
+        chars.forEachIndexed { i, ch ->
+            val deg = baseDeg - spanDeg / 2f + stepDeg * i
+            val rad = Math.toRadians(deg.toDouble())
+            val x = fx + cos(rad).toFloat() * radius
+            val y = fy + sin(rad).toFloat() * radius
+            val shimmer = sin(t / 620f + i) * 0.5f
+            canvas.save()
+            canvas.rotate(deg + 90f, x, y)
+            canvas.drawText(ch.toString(), x, y + shimmer, textPaint)
+            canvas.restore()
         }
     }
 
@@ -547,7 +591,10 @@ class AodEffectView @JvmOverloads constructor(
         }
         val c = Canvas(bmp)
         c.drawColor(Color.BLACK)
-        val baseline = h / 2f - (textPaint.ascent() + textPaint.descent()) / 2f
+        // 聚合位置贴着指纹环上方，而不是屏幕正中：文字和指纹要在一个视觉区域里
+        val fpY = (if (fodNormY.isNaN()) 0.865f else fodNormY) * h
+        val textCenterY = fpY - h * 0.17f
+        val baseline = textCenterY - (textPaint.ascent() + textPaint.descent()) / 2f
         c.drawText(text, w / 2f, baseline, textPaint)
 
         var grid = 1
