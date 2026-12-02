@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 18
+        const val BUILD_TAG = 19
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -122,6 +122,8 @@ class AodEffectView @JvmOverloads constructor(
         var delay = 0L
         var radius = 2f
         /** 指纹环：半径、初始角度、角速度 */
+        /** true=入环旋转；false=留在文字上保持可读 */
+        var toRing = true
         var ringR = 120f
         var ringA = 0f
         var ringW = 0.5f
@@ -151,7 +153,14 @@ class AodEffectView @JvmOverloads constructor(
         override fun doFrame(frameTimeNanos: Long) {
             if (!running) return
             val now = SystemClock.elapsedRealtime()
-            if (now - lastFrameAt >= FRAME_MS) {
+            // 三级降频：入场 9fps → 稳定 5fps → 长时 1fps（AOD 停留越久越省电）
+            val age = now - animStart
+            val interval = when {
+                age > 60_000L -> 1000L
+                age > 14_000L -> 200L
+                else -> FRAME_MS
+            }
+            if (now - lastFrameAt >= interval) {
                 lastFrameAt = now
                 invalidate()
             }
@@ -168,6 +177,12 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     init {
+        for ((paint, a) in arrayOf(batchHi to 235, batchMid to 155, batchLow to 70)) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeWidth = 4.2f
+            paint.alpha = a
+        }
         setTag(TAG_MARK)
         isClickable = false
         isFocusable = false
@@ -188,6 +203,9 @@ class AodEffectView @JvmOverloads constructor(
         density = settings.density.coerceIn(200, 1400)
         aodBurst = settings.aodBurst
         dotPaint.color = color
+        batchHi.color = color
+        batchMid.color = color
+        batchLow.color = color
         if (modeChanged || textChanged || settings.density != builtDensity) {
             particles.clear()
             builtWidth = 0
@@ -349,18 +367,24 @@ class AodEffectView @JvmOverloads constructor(
                     y = textY + cos(ht / 1100f + p.phase) * 0.9f
                     alpha = (215 + 30 * sin(ht / 700f + p.phase)).toInt().coerceIn(0, 255)
                 }
-                // 4. 散字入环
+                // 4. 散字入环（只有 toRing 的粒子走，其余留在字上）
                 t < orbitEnd -> {
-                    val k = easeInOut((t - holdEnd).toFloat() / ORBIT_IN_MS)
+                    val k = if (p.toRing) easeInOut((t - holdEnd).toFloat() / ORBIT_IN_MS) else 0f
                     x = textX + (ring.x - textX) * k
                     y = textY + (ring.y - textY) * k
                     alpha = 235
                 }
-                // 5. 绕指纹旋转（持续）
+                // 5. 常驻：一部分绕指纹转，一部分守着文字不让它消失
                 else -> {
-                    x = ring.x
-                    y = ring.y
-                    alpha = (195 + 45 * sin(t / 520f + p.phase)).toInt().coerceIn(120, 245)
+                    if (p.toRing) {
+                        x = ring.x
+                        y = ring.y
+                        alpha = (195 + 45 * sin(t / 520f + p.phase)).toInt().coerceIn(120, 245)
+                    } else {
+                        x = textX + sin(t / 1500f + p.phase) * 0.8f
+                        y = textY + cos(t / 1700f + p.phase) * 0.8f
+                        alpha = (200 + 25 * sin(t / 900f + p.phase)).toInt().coerceIn(140, 235)
+                    }
                 }
             }
 
@@ -379,14 +403,6 @@ class AodEffectView @JvmOverloads constructor(
 
         }
 
-        val stroke = 4.2f
-        for ((paint, a) in listOf(batchHi to 235, batchMid to 155, batchLow to 70)) {
-            paint.color = color
-            paint.alpha = a
-            paint.style = Paint.Style.STROKE
-            paint.strokeCap = Paint.Cap.ROUND
-            paint.strokeWidth = stroke
-        }
         if (cntHi > 0) canvas.drawPoints(ptsHi, 0, cntHi * 2, batchHi)
         if (cntMid > 0) canvas.drawPoints(ptsMid, 0, cntMid * 2, batchMid)
         if (cntLow > 0) canvas.drawPoints(ptsLow, 0, cntLow * 2, batchLow)
@@ -404,12 +420,26 @@ class AodEffectView @JvmOverloads constructor(
      * 读的是系统自己的闹钟（AlarmManager.getNextAlarmClock），
      * 不用申请任何权限，也不用监听——每 30 秒查一次就够。
      */
+    private var cachedMinuteKey = -1
+    private var cachedTimeText = ""
+    private var cachedDateText = ""
+
     private fun drawClock(canvas: Canvas, w: Float, h: Float, now: Long) {
         val cal = java.util.Calendar.getInstance()
+        val minuteKey = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        if (minuteKey != cachedMinuteKey) {
+            cachedMinuteKey = minuteKey
+            cachedTimeText = String.format("%02d:%02d",
+                cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
+            cachedDateText = String.format("%d月%d日 %s",
+                cal.get(java.util.Calendar.MONTH) + 1,
+                cal.get(java.util.Calendar.DAY_OF_MONTH),
+                weekNames[cal.get(java.util.Calendar.DAY_OF_WEEK) - 1])
+        }
         val hh = cal.get(java.util.Calendar.HOUR_OF_DAY)
         val mm = cal.get(java.util.Calendar.MINUTE)
         val ss = cal.get(java.util.Calendar.SECOND)
-        val timeText = String.format("%02d:%02d", hh, mm)
+        val timeText = cachedTimeText
         val secText = String.format("%02d", ss)
 
         val clockSize = h * 0.062f
@@ -425,12 +455,7 @@ class AodEffectView @JvmOverloads constructor(
 
         infoPaint.textSize = h * 0.0195f
         infoPaint.alpha = 140
-        val dateText = String.format(
-            "%d月%d日 %s",
-            cal.get(java.util.Calendar.MONTH) + 1,
-            cal.get(java.util.Calendar.DAY_OF_MONTH),
-            weekNames[cal.get(java.util.Calendar.DAY_OF_WEEK) - 1],
-        )
+        val dateText = cachedDateText
         canvas.drawText(dateText, w / 2f, baseY + h * 0.032f, infoPaint)
 
         if (now - lastAlarmCheck > 30_000L || nextAlarmText.isEmpty()) {
@@ -629,6 +654,7 @@ class AodEffectView @JvmOverloads constructor(
             p.delay = (rand.nextFloat() * 420f).toLong()
             p.radius = ((grid * 0.95f + 0.7f) * 0.82f).coerceIn(1.2f, 3.6f) +
                 rand.nextFloat() * 0.5f
+            p.toRing = rand.nextFloat() > 0.38f
             p.ringR = 88f + rand.nextFloat() * 62f
             p.ringA = i.toFloat() / ordered.size * 6.283f + rand.nextFloat() * 0.2f
             p.ringW = 0.42f + rand.nextFloat() * 0.36f
