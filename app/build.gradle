@@ -1,0 +1,80 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+android {
+    namespace 'io.github.wumisc.dozebeat'
+    compileSdk 37
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId "io.github.wumisc.dozebeat"
+        minSdk 26
+        targetSdk 36
+        versionCode 1
+        versionName "0.0.1-m0"
+        vectorDrawables { useSupportLibrary true }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            // 与 RGBBeat 同一原则：Xposed 入口与大量反射探测依赖类名可反查，
+            // M0 阶段稳定性优先，关闭混淆与资源裁剪。
+            minifyEnabled false
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+
+    buildFeatures {
+        compose true
+    }
+
+    lint {
+        abortOnError false
+    }
+
+    testOptions {
+        unitTests {
+            returnDefaultValues = true
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+    }
+}
+
+dependencies {
+    implementation project(':core')
+
+    // LSPosed / Xposed API —— compileOnly：仅编译期引用，运行时由框架提供
+    compileOnly 'de.robv.android.xposed:api:82'
+
+    implementation 'androidx.core:core-ktx:1.16.0'
+    implementation 'androidx.activity:activity-compose:1.10.0'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.9.4'
+
+    implementation 'androidx.compose.ui:ui:1.12.1'
+    implementation 'androidx.compose.ui:ui-graphics:1.12.1'
+    implementation 'androidx.compose.foundation:foundation:1.12.1'
+    implementation 'androidx.compose.material3:material3:1.4.0'
+    implementation 'androidx.compose.ui:ui-tooling-preview:1.12.1'
+    debugImplementation 'androidx.compose.ui:ui-tooling:1.12.1'
+
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
+
+    testImplementation 'junit:junit:4.13.2'
+}

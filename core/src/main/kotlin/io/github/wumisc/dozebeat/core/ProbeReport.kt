@@ -1,0 +1,244 @@
+package io.github.wumisc.dozebeat.core
+
+/**
+ * probe.json 数据模型与序列化（纯 JVM，零依赖）。
+ *
+ * JSON 手写而不引库：探针模型字段固定、层级浅，
+ * 引 kotlinx-serialization 会给 hook 侧（SystemUI 进程）带来额外 classpath 风险。
+ */
+data class ProbeReport(
+    val generatedAt: Long,
+    val appVersion: String,
+    val device: DeviceInfo,
+    val rom: RomInfo,
+    val settingsHits: List<SettingHit>,
+    val hostPackages: List<HostPackage>,
+    val root: RootInfo,
+    val hookEvents: List<HookEvent>,
+) {
+    data class DeviceInfo(
+        val manufacturer: String,
+        val brand: String,
+        val model: String,
+        val device: String,
+        val androidRelease: String,
+        val sdkInt: Int,
+        val buildDisplay: String,
+        val fingerprint: String,
+    )
+
+    data class RomInfo(
+        val id: String,
+        val displayName: String,
+        val props: Map<String, String>,
+    )
+
+    data class SettingHit(
+        val namespace: String,
+        val key: String,
+        val value: String,
+        val note: String,
+    )
+
+    data class HostPackage(
+        val packageName: String,
+        val installed: Boolean,
+        val versionName: String?,
+        val enabled: Boolean,
+    )
+
+    data class RootInfo(
+        val available: Boolean,
+        val suPath: String?,
+        val windowDumpLines: List<String>,
+        val powerDumpLines: List<String>,
+    )
+
+    /** hook 侧（SystemUI / AOD 进程）广播回来的事件 */
+    data class HookEvent(
+        val ts: Long,
+        val process: String,
+        val event: String,
+        val detail: String,
+    )
+
+    fun toJson(): String = JsonWriter.build {
+        obj {
+            num("generatedAt", generatedAt)
+            str("appVersion", appVersion)
+            field("device") {
+                obj {
+                    str("manufacturer", device.manufacturer)
+                    str("brand", device.brand)
+                    str("model", device.model)
+                    str("device", device.device)
+                    str("androidRelease", device.androidRelease)
+                    num("sdkInt", device.sdkInt.toLong())
+                    str("buildDisplay", device.buildDisplay)
+                    str("fingerprint", device.fingerprint)
+                }
+            }
+            field("rom") {
+                obj {
+                    str("id", rom.id)
+                    str("displayName", rom.displayName)
+                    field("props") {
+                        obj { rom.props.forEach { (k, v) -> str(k, v) } }
+                    }
+                }
+            }
+            arr("settingsHits") {
+                settingsHits.forEach { hit ->
+                    obj {
+                        str("namespace", hit.namespace)
+                        str("key", hit.key)
+                        str("value", hit.value)
+                        str("note", hit.note)
+                    }
+                }
+            }
+            arr("hostPackages") {
+                hostPackages.forEach { p ->
+                    obj {
+                        str("packageName", p.packageName)
+                        bool("installed", p.installed)
+                        if (p.versionName != null) str("versionName", p.versionName) else rawNull("versionName")
+                        bool("enabled", p.enabled)
+                    }
+                }
+            }
+            field("root") {
+                obj {
+                    bool("available", root.available)
+                    if (root.suPath != null) str("suPath", root.suPath) else rawNull("suPath")
+                    strArr("windowDumpLines", root.windowDumpLines)
+                    strArr("powerDumpLines", root.powerDumpLines)
+                }
+            }
+            arr("hookEvents") {
+                hookEvents.forEach { e ->
+                    obj {
+                        num("ts", e.ts)
+                        str("process", e.process)
+                        str("event", e.event)
+                        str("detail", e.detail)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 极简 JSON 写入器：只保证正确转义与合法结构，不做美化缩进以外的功能 */
+internal class JsonWriter private constructor() {
+    private val sb = StringBuilder(2048)
+    private var depth = 0
+    private var needComma = false
+
+    companion object {
+        fun build(block: JsonWriter.() -> Unit): String =
+            JsonWriter().apply(block).sb.toString()
+
+        fun escape(s: String): String {
+            val out = StringBuilder(s.length + 8)
+            for (c in s) {
+                when {
+                    c == '"' -> out.append("\\\"")
+                    c == '\\' -> out.append("\\\\")
+                    c == '\n' -> out.append("\\n")
+                    c == '\r' -> out.append("\\r")
+                    c == '\t' -> out.append("\\t")
+                    c < ' ' -> out.append("\\u").append("%04x".format(c.code))
+                    else -> out.append(c)
+                }
+            }
+            return out.toString()
+        }
+    }
+
+    private fun indent() {
+        sb.append('\n')
+        repeat(depth) { sb.append("  ") }
+    }
+
+    private fun beforeValue() {
+        if (needComma) sb.append(',')
+        indent()
+        needComma = false
+    }
+
+    private fun key(name: String) {
+        beforeValue()
+        sb.append('"').append(escape(name)).append("\": ")
+    }
+
+    fun obj(block: JsonWriter.() -> Unit) {
+        beforeValue()
+        sb.append('{')
+        depth++
+        needComma = false
+        block()
+        depth--
+        indent()
+        sb.append('}')
+        needComma = true
+    }
+
+    fun field(name: String, block: JsonWriter.() -> Unit) {
+        key(name)
+        needComma = false
+        block()
+    }
+
+    fun arr(name: String, block: JsonWriter.() -> Unit) {
+        key(name)
+        sb.append('[')
+        depth++
+        needComma = false
+        block()
+        depth--
+        indent()
+        sb.append(']')
+        needComma = true
+    }
+
+    fun str(name: String, value: String) {
+        key(name)
+        sb.append('"').append(escape(value)).append('"')
+        needComma = true
+    }
+
+    fun num(name: String, value: Long) {
+        key(name)
+        sb.append(value)
+        needComma = true
+    }
+
+    fun bool(name: String, value: Boolean) {
+        key(name)
+        sb.append(value)
+        needComma = true
+    }
+
+    fun rawNull(name: String) {
+        key(name)
+        sb.append("null")
+        needComma = true
+    }
+
+    fun strArr(name: String, values: List<String>) {
+        key(name)
+        sb.append('[')
+        depth++
+        needComma = false
+        values.forEach { v ->
+            beforeValue()
+            sb.append('"').append(escape(v)).append('"')
+            needComma = true
+        }
+        depth--
+        indent()
+        sb.append(']')
+        needComma = true
+    }
+}

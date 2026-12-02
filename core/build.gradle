@@ -1,0 +1,20 @@
+// core：纯 JVM 逻辑层（ROM 识别 / 探针模型 / AOD 键位目录 / 候选类目录）。
+// 不依赖 Android，全部可 JVM 单测；M2 的文字采样与粒子目标计算也落在这里。
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
