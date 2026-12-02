@@ -59,6 +59,19 @@ public final class AodProbeHook {
     private static int failures = 0;
     private static volatile boolean fuseBlown = false;
     private static volatile boolean receiverRegistered = false;
+
+    /**
+     * 屏幕状态以广播为准，不用 isInteractive() 现查。
+     *
+     * HyperOS 收到通知时 AOD 会"亮一下"，isInteractive() 在 true/false 之间抖，
+     * 按它算可见性会出现整屏闪一下。广播是离散事件，不会抖。
+     */
+    private static volatile boolean sScreenOff = false;
+    private static volatile boolean sScreenStateKnown = false;
+
+    /** 只有 AOD/doze 窗口里的层才允许 VISIBLE，普通窗口一律 GONE */
+    private static final java.util.Map<View, Boolean> AOD_WINDOWS =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     private static final List<WeakReference<View>> LAYERS = new ArrayList<>();
 
     private static volatile XposedModule sModule;
@@ -99,8 +112,7 @@ public final class AodProbeHook {
                     v.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
                     v.requestLayout();
                 }
-                v.setVisibility(ProbeConfig.enabled() && !isScreenOn(v.getContext())
-                        ? View.VISIBLE : View.GONE);
+                applyVisibility(v);
                 v.invalidate();
             } catch (Throwable ignored) {
             }
@@ -397,7 +409,8 @@ public final class AodProbeHook {
             } else {
                 existing.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
             }
-            existing.setVisibility(isScreenOn(existing.getContext()) ? View.GONE : View.VISIBLE);
+            AOD_WINDOWS.put(existing, Boolean.TRUE);
+            applyVisibility(existing);
             existing.requestLayout();
             existing.invalidate();
             HookReport.log(sModule, "attach_reuse", "mode=" + mode + " root=" + root.getClass().getName());
@@ -425,8 +438,10 @@ public final class AodProbeHook {
                     : new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT);
         }
-        layer.setVisibility(isScreenOn(ctx) ? View.GONE : View.VISIBLE);
+        AOD_WINDOWS.put(layer, Boolean.TRUE);
+        layer.setVisibility(View.GONE);
         root.addView(layer, lp);
+        applyVisibility(layer);
         LAYERS.add(new WeakReference<>(layer));
         registerConfigReceiver(ctx);
         HookReport.log(sModule, "attach", "source=" + source + " mode=" + mode
@@ -447,12 +462,21 @@ public final class AodProbeHook {
     }
 
     private static boolean isScreenOn(Context ctx) {
+        if (sScreenStateKnown) return !sScreenOff;
         try {
             PowerManager pm = (PowerManager) ctx.getSystemService(Service.POWER_SERVICE);
-            return pm != null && pm.isInteractive();
+            return pm == null || pm.isInteractive();
         } catch (Throwable t) {
             return true;
         }
+    }
+
+    /** 唯一可见性入口：启用 + 息屏 + 层在 AOD 窗口里，三者同时满足才可见 */
+    private static void applyVisibility(View v) {
+        if (v == null) return;
+        boolean aod = Boolean.TRUE.equals(AOD_WINDOWS.get(v));
+        boolean visible = ProbeConfig.enabled() && !isScreenOn(v.getContext()) && aod;
+        v.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
     /**
@@ -468,11 +492,10 @@ public final class AodProbeHook {
             ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent intent) {
-                    boolean off = Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
+                    sScreenOff = Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
+                    sScreenStateKnown = true;
                     for (WeakReference<View> ref : LAYERS) {
-                        View v = ref.get();
-                        if (v == null) continue;
-                        v.setVisibility(off && ProbeConfig.enabled() ? View.VISIBLE : View.GONE);
+                        applyVisibility(ref.get());
                     }
                 }
             }, screenFilter);
@@ -494,6 +517,7 @@ public final class AodProbeHook {
                             }
                         }
                         LAYERS.clear();
+                        AOD_WINDOWS.clear();
                         HookReport.log(sModule, "hide_all", "layers cleared");
                         HookReport.report(c.getApplicationContext(), sPkg, "hide_all", "layers cleared");
                         return;

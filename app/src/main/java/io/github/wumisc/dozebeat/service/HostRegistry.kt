@@ -33,12 +33,12 @@ object HostRegistry {
     fun init(context: Context) {
         if (initialized) return
         initialized = true
-        entries = load(context)
+        entries = load(context).filter { it.pkg.isNotBlank() }
         try {
             val filter = IntentFilter(ACTION_HELLO)
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(c: Context?, intent: Intent?) {
-                    val pkg = intent?.getStringExtra("pkg") ?: return
+                    val pkg = intent?.getStringExtra("pkg")?.ifBlank { null } ?: return
                     val entry = Entry(
                         pkg = pkg,
                         pid = intent.getIntExtra("pid", -1),

@@ -102,6 +102,9 @@ public class DozeBeatModule extends XposedModule {
     public void onHotReloaded(XposedModuleInterface.HotReloadedParam param) {
         try {
             ProbeConfig.apply(param.getExtras());
+            String proc = param.getProcessName();
+            if (proc != null && !proc.isEmpty()) sPackageName = proc;
+            if (sPackageName.isEmpty()) sPackageName = processName();
             AodProbeHook.applyConfigToLayers(false);
             log(Log.INFO, TAG, "hot reloaded in " + param.getProcessName()
                     + " extras=" + (param.getExtras() == null ? "null" : param.getExtras().keySet()));

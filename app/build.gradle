@@ -12,9 +12,10 @@ android {
         applicationId "io.github.wumisc.dozebeat"
         minSdk 26
         targetSdk 36
-        versionCode 8
-        versionName "0.0.8-m2"
+        versionCode 9
+        versionName "0.0.9-m2"
         vectorDrawables { useSupportLibrary true }
+        resourceConfigurations += ["zh", "en"]
     }
 
     buildTypes {
@@ -22,10 +23,10 @@ android {
             minifyEnabled false
         }
         release {
-            // 与 RGBBeat 同一原则：Xposed 入口与大量反射探测依赖类名可反查，
-            // M0 阶段稳定性优先，关闭混淆与资源裁剪。
-            minifyEnabled false
-            shrinkResources false
+            // R8 只做"瘦身 + 无用代码裁剪"，关键类全部 keep（见 proguard-rules.pro）：
+            // 入口类名由 META-INF/xposed/java_init.list 按字符串加载，不能改名。
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig signingConfigs.debug
         }
@@ -42,6 +43,7 @@ android {
 
     lint {
         abortOnError false
+        checkReleaseBuilds false
     }
 
     testOptions {

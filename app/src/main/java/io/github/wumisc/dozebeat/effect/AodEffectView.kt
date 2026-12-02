@@ -215,6 +215,8 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     override fun onDraw(canvas: Canvas) {
+        // 首帧 buffer 未初始化时，HyperOS 合层偶尔会露出默认清屏色，先强制清透明
+        canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
         val now = SystemClock.elapsedRealtime()
         // 兜底：某些宿主不会发 visibility 回调，可见后的第一帧自己补爆
         if (pendingBurst && isShown && windowVisibility == VISIBLE && alpha > 0f) startBurst()

@@ -43,7 +43,11 @@
              正式版将改为签名校验或 ContentProvider 通道。 -->
         <receiver
             android:name=".probe.HookEventReceiver"
-            android:exported="true" />
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.wumisc.dozebeat.HOOK_EVENT" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

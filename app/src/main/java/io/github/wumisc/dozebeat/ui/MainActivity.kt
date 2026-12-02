@@ -496,6 +496,13 @@ private fun EffectPage(
 
         OutlinedButton(
             modifier = Modifier.fillMaxWidth(),
+            onClick = { onChange(settings.copy(enabled = !settings.enabled)) },
+        ) {
+            Text(if (settings.enabled) "息屏特效：已启用" else "息屏特效：已关闭")
+        }
+
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
             onClick = { onChange(settings.copy(aodBurst = !settings.aodBurst)) },
         ) {
             Text(if (settings.aodBurst) "每次息屏自动高潮：开" else "每次息屏自动高潮：关")
