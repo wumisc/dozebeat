@@ -688,13 +688,15 @@ public final class AodProbeHook {
                 String cls = root.getClass().getName();
                 seen.append(cls).append('(').append(w).append('x').append(h).append("); ");
                 if (w < sw * 0.8f || h < sh * 0.8f) continue;
-                if (!root.isShown()) continue;
+                // 息屏时通知栏容器 onShown=false（窗口不可见但仍在 View 树里），
+                // 这里不能再用 isShown 过滤，否则 AOD 期间永远挂不上层
+                String lowCls = root.getClass().getName().toLowerCase();
+                boolean isShade = lowCls.contains("notificationshade");
+                if (!isShade && !root.isShown()) continue;
                 View exist = root.findViewWithTag(TestLayerView.TAG_MARK);
                 if (exist != null && exist.getClass() == (EffectSettings.MODE_LINE.equals(ProbeConfig.mode())
                         ? TestLayerView.class : AodEffectView.class)) continue;
                 String low = cls.toLowerCase();
-                // 指纹动画/快速唤起窗口也是全屏，但坐标系和图层被系统缩放、还带模糊，
-                // 挂上去就是"粒子变成一片糊斑、环偏到别处"——只允许通知栏容器承载特效
                 if (low.contains("statusbar") || low.contains("navbar")
                         || low.contains("navigationbar")
                         || low.contains("gxzw") || low.contains("biometrics")
