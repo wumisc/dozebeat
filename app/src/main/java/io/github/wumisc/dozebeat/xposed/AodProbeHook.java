@@ -179,6 +179,8 @@ public final class AodProbeHook {
         scanCandidateClasses(module, pkg, cl, rom);
         hookDreamLifecycle(module, pkg, cl);
         hookWindowManager(module, pkg, cl);
+        // 回填上一代下发的配置（文字/颜色/开关），否则新世代会用默认值重建
+        ProbeConfig.restore();
     }
 
     /**
@@ -479,7 +481,7 @@ public final class AodProbeHook {
         return v.getContext();
     }
 
-    private static void attach(View rootView, String source) {
+    private static synchronized void attach(View rootView, String source) {
         if (fuseBlown || !ProbeConfig.enabled() || !(rootView instanceof ViewGroup)) return;
         ViewGroup root = (ViewGroup) rootView;
         String mode = ProbeConfig.mode();
@@ -827,7 +829,7 @@ public final class AodProbeHook {
      * 配置广播：模块 App 改了颜色/开关后即时重绘，不需要热重载、更不需要重启 SystemUI。
      * 动态注册，只在本进程存活期间有效。
      */
-    private static void registerConfigReceiver(Context ctx) {
+    private static synchronized void registerConfigReceiver(Context ctx) {
         // 跨 classloader 世代去重：静态字段每个世代各一份，用 System properties 做进程级标记，
         // 否则每代都注册一次广播接收器，一次息屏能触发十几轮扫描+挂载（rebuild 风暴）
         restoreScreenState();

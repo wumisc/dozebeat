@@ -36,6 +36,40 @@ public final class ProbeConfig {
 
     private ProbeConfig() { }
 
+    /**
+     * 配置也要跨 classloader 世代活着。
+     * 新世代静态字段是默认值，若不回填，App 下发的文字会退回 "DozeBeat"（日志里就是这么丢的）。
+     */
+    private static volatile boolean sRestored = false;
+
+    private static String pk(String k) {
+        return "dozebeat.cfg." + android.os.Process.myPid() + "." + k;
+    }
+
+    private static void save(String k, String v) {
+        try {
+            System.setProperty(pk(k), v == null ? "" : v);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static synchronized void restore() {
+        if (sRestored) return;
+        sRestored = true;
+        try {
+            String v;
+            if ((v = System.getProperty(pk(KEY_TEXT))) != null && !v.isEmpty()) sText = v;
+            if ((v = System.getProperty(pk(KEY_SIGNATURE))) != null && !v.isEmpty()) sSignature = v;
+            if ((v = System.getProperty(pk(KEY_MODE))) != null && !v.isEmpty()) sMode = v;
+            if ((v = System.getProperty(pk(KEY_COLOR))) != null && !v.isEmpty()) sColor = (int) Long.parseLong(v);
+            if ((v = System.getProperty(pk(KEY_DENSITY))) != null && !v.isEmpty()) sDensity = Integer.parseInt(v);
+            if ((v = System.getProperty(pk(KEY_ENABLED))) != null && !v.isEmpty()) sEnabled = "1".equals(v);
+            if ((v = System.getProperty(pk("lyric"))) != null && !v.isEmpty()) sLyric = "1".equals(v);
+            if ((v = System.getProperty(pk(KEY_AOD_BURST))) != null && !v.isEmpty()) sAodBurst = "1".equals(v);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static int color() { return sColor; }
 
     public static boolean enabled() { return sEnabled; }
@@ -63,9 +97,21 @@ public final class ProbeConfig {
                 sLyric);
     }
 
+    private static void persistAll() {
+        save(KEY_TEXT, sText);
+        save(KEY_SIGNATURE, sSignature);
+        save(KEY_MODE, sMode);
+        save(KEY_COLOR, String.valueOf((long) sColor));
+        save(KEY_DENSITY, String.valueOf(sDensity));
+        save(KEY_ENABLED, sEnabled ? "1" : "0");
+        save("lyric", sLyric ? "1" : "0");
+        save(KEY_AOD_BURST, sAodBurst ? "1" : "0");
+    }
+
     /** 从热重载 extras 应用配置；null / 缺字段时保持原值 */
-    public static void apply(Bundle extras) {
+    public static synchronized void apply(Bundle extras) {
         if (extras == null) return;
+        restore();
         try {
             if (extras.containsKey(KEY_COLOR)) {
                 sColor = extras.getInt(KEY_COLOR, sColor);
@@ -98,6 +144,7 @@ public final class ProbeConfig {
                 int t = extras.getInt(KEY_THICKNESS, sThicknessDp);
                 sThicknessDp = Math.max(1, Math.min(6, t));
             }
+            persistAll();
         } catch (Throwable ignored) {
         }
     }

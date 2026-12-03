@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 29
+        const val BUILD_TAG = 30
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -115,6 +115,8 @@ class AodEffectView @JvmOverloads constructor(
         /** 指纹环：半径、初始角度、角速度 */
         /** true=入环旋转；false=留在文字上保持可读 */
         var toRing = true
+        /** true=环绕指纹的粒子；false=拼成文字的粒子 */
+        var isRing = false
         var ringR = 120f
         var ringA = 0f
         var ringW = 0.5f
@@ -383,6 +385,9 @@ class AodEffectView @JvmOverloads constructor(
             var alpha: Int
             var r = p.radius
 
+            val targetX = if (p.isRing) ring.x else p.tx * w
+            val targetY = if (p.isRing) ring.y else p.ty * h
+
             when {
                 // 1. 满天星：轻微闪烁漂移
                 t < STAR_MS -> {
@@ -392,20 +397,26 @@ class AodEffectView @JvmOverloads constructor(
                     alpha = (110 + 105 * tw).toInt().coerceIn(20, 235)
                     r = p.radius * 0.85f
                 }
-                // 2. 收束成环：错峰飞向指纹环，绕环之前先"收"一下
+                // 2. 收束：文字粒子拼回字形，环粒子飞向指纹环
                 t < morphEnd -> {
                     val local = (t - STAR_MS - p.delay).coerceAtLeast(0L)
                         .coerceAtMost(MORPH_MS)
                     val k = easeInOut(local.toFloat() / MORPH_MS)
-                    x = starX + (ring.x - starX) * k
-                    y = starY + (ring.y - starY) * k
-                    alpha = (120 + 115 * k).toInt().coerceIn(0, 245)
+                    x = starX + (targetX - starX) * k
+                    y = starY + (targetY - starY) * k
+                    alpha = (130 + 110 * k).toInt().coerceIn(0, 245)
                 }
-                // 3. 常驻绕环
+                // 3. 常驻：文字粒子轻微呼吸，环粒子绕指纹转
                 else -> {
-                    x = ring.x
-                    y = ring.y
-                    alpha = (195 + 45 * sin(t / 520f + p.phase)).toInt().coerceIn(120, 245)
+                    if (p.isRing) {
+                        x = ring.x
+                        y = ring.y
+                        alpha = (195 + 45 * sin(t / 520f + p.phase)).toInt().coerceIn(120, 245)
+                    } else {
+                        x = targetX + sin(t / 1400f + p.phase) * 0.7f
+                        y = targetY + cos(t / 1600f + p.phase) * 0.7f
+                        alpha = (225 + 20 * sin(t / 800f + p.phase)).toInt().coerceIn(150, 245)
+                    }
                 }
             }
 
@@ -466,14 +477,9 @@ class AodEffectView @JvmOverloads constructor(
 
         // 文字在签名之上；从下往上淡入，带一点压暗光晕，AOD 上比纯投影干净
         val baseY = fy - h * 0.185f + (1f - k) * h * 0.012f
-        val alpha = (215 * k).toInt().coerceIn(0, 255)
-
-        textPaint.alpha = (alpha * 0.32f).toInt().coerceIn(0, 90)
-        textPaint.textSize = size + 2.2f
-        canvas.drawText(body, w / 2f, baseY, textPaint)
-
+        // 底衬只做 55 的微光：让粒子字形有"骨架"不至于散掉，但看上去仍然是颗粒状的
+        textPaint.alpha = (55 * k).toInt().coerceIn(0, 55)
         textPaint.textSize = size
-        textPaint.alpha = alpha
         canvas.drawText(body, w / 2f, baseY, textPaint)
         textPaint.letterSpacing = 0f
         textPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
@@ -573,29 +579,75 @@ class AodEffectView @JvmOverloads constructor(
         val h = height
         if (w <= 0 || h <= 0) return
 
-        // 文字不再由粒子拼成（粒子拼字必然糊），这里只生成氛围星点和绕环粒子。
-        // 数量收敛到 320：AOD 上 600 个点没有可见收益，只有功耗
-        val count = minOf(density, 320)
         val rand = Random(7)
         val fx = (if (fodNormX.isNaN()) 0.5f else fodNormX) * w
         val fy = (if (fodNormY.isNaN()) 0.865f else fodNormY) * h
-        repeat(count) { i ->
+
+        // 1) 文字粒子：采样字形轮廓，密度够才认得出字
+        var textPoints: List<Pair<Float, Float>> = emptyList()
+        run {
+            var size = minOf(w * 0.90f / (text.length.coerceAtLeast(1) * 1.04f), h * 0.125f)
+            textPaint.textSize = size
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            var guard = 0
+            while (textPaint.measureText(text) > w * 0.90f && guard++ < 8) {
+                size *= 0.94f
+                textPaint.textSize = size
+            }
+            val bmp = try {
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            } catch (_: Throwable) {
+                Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+            }
+            val c = Canvas(bmp)
+            c.drawColor(Color.BLACK)
+            val baseY = fy - h * 0.185f
+            c.drawText(text, w / 2f, baseY, textPaint)
+            var grid = 1
+            while (grid <= 6) {
+                textPoints = sample(bmp, w, h, grid)
+                if (textPoints.size <= 900) break
+                grid++
+            }
+            bmp.recycle()
+        }
+        if (textPoints.size > 900) {
+            val step = (textPoints.size + 899) / 900
+            textPoints = textPoints.filterIndexed { i, _ -> i % step == 0 }
+        }
+        textPoints.forEachIndexed { i, (nx, ny) ->
             val p = Particle()
+            p.tx = nx
+            p.ty = ny
             p.sx = rand.nextFloat()
-            // 顶部 30% 是系统通知区，星星不要落进去
+            p.sy = 0.30f + rand.nextFloat() * 0.62f
+            p.phase = rand.nextFloat() * 6.283f
+            p.delay = (rand.nextFloat() * 260f).toLong()
+            p.radius = 1.5f + rand.nextFloat() * 0.9f
+            p.isRing = false
+            p.ringA = i.toFloat() / textPoints.size * 6.283f
+            particles.add(p)
+        }
+
+        // 2) 环粒子：只留 60 个，绕指纹一圈够用，多了就是一团红雾
+        val ringCount = 60
+        repeat(ringCount) { i ->
+            val p = Particle()
+            p.isRing = true
+            p.sx = rand.nextFloat()
             p.sy = 0.30f + rand.nextFloat() * 0.62f
             p.phase = rand.nextFloat() * 6.283f
             p.delay = (rand.nextFloat() * 400f).toLong()
-            p.radius = 1.4f + rand.nextFloat() * 2.0f
-            p.ringR = 92f + rand.nextFloat() * 58f
-            p.ringA = i.toFloat() / count * 6.283f + rand.nextFloat() * 0.15f
+            p.radius = 1.6f + rand.nextFloat() * 1.6f
+            p.ringR = 96f + rand.nextFloat() * 54f
+            p.ringA = i.toFloat() / ringCount * 6.283f + rand.nextFloat() * 0.15f
             p.ringW = 0.95f + rand.nextFloat() * 0.55f
-            p.toRing = true
             p.tx = fx / w
             p.ty = fy / h
             particles.add(p)
         }
-        emitTrace("particles=" + particles.size + " text=" + text + " style=solid")
+        emitTrace("particles=" + particles.size + " text=" + text + " style=dot")
     }
 
     private fun sample(bmp: Bitmap, w: Int, h: Int, grid: Int): List<Pair<Float, Float>> {
