@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 27
+        const val BUILD_TAG = 28
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -197,19 +197,11 @@ class AodEffectView @JvmOverloads constructor(
         if (age < 9_000L) return null
         val fx = (if (fodNormX.isNaN()) 0.5f else fodNormX) * w
         val fy = (if (fodNormY.isNaN()) 0.865f else fodNormY) * h
-        val rx = 300f
-        val ry = 200f
-        val r = android.graphics.Rect(
-            (fx - rx).toInt(), (fy - ry).toInt(),
-            (fx + rx).toInt(), (fy + ry).toInt(),
-        )
-        if (signature.isNotBlank()) {
-            r.union(0, (h * 0.615f).toInt(), w, (h * 0.675f).toInt())
-        }
-        if (lyricEnabled && lyricNext.isNotBlank()) {
-            r.union(0, (h * 0.685f).toInt(), w, (h * 0.72f).toInt())
-        }
-        return r
+        // 文字是常驻的（不再整行散尽），所以文字带必须整宽重绘，
+        // 否则残影留在原地，看起来就是"字糊成一团、越叠越脏"
+        val top = (h * 0.45f).toInt()
+        val bottom = (fy + 300f).coerceAtLeast(h * 0.80f).toInt()
+        return android.graphics.Rect(0, top, w, bottom)
     }
 
     init {
@@ -615,7 +607,9 @@ class AodEffectView @JvmOverloads constructor(
             p.delay = (rand.nextFloat() * 260f).toLong()
             p.radius = ((grid * 0.95f + 0.7f) * 0.82f).coerceIn(1.2f, 3.6f) +
                 rand.nextFloat() * 0.5f
-            p.toRing = rand.nextFloat() > 0.38f
+            // 只让约 22% 的粒子去绕环，其余 78% 留在文字上：
+        // 走掉的太多，文字就只剩稀疏噪点，认不出字
+        p.toRing = rand.nextFloat() > 0.78f
             p.ringR = 88f + rand.nextFloat() * 62f
             p.ringA = i.toFloat() / ordered.size * 6.283f + rand.nextFloat() * 0.2f
             p.ringW = 0.95f + rand.nextFloat() * 0.55f

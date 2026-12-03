@@ -15,7 +15,7 @@ exceptionMode=protective
 
 id=io.github.wumisc.dozebeat
 name=DozeBeat
-version=0.0.27-m2
-versionCode=27
+version=0.0.28-m2
+versionCode=28
 author=wumisc
 description=息屏特效可行性探针：向 AOD 宿主注入 1px 测试层，验证息屏可见 / 亮屏消失 / 触摸不拦截；支持 API102 热重载。

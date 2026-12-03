@@ -166,6 +166,8 @@ public final class AodProbeHook {
         }
         sInstalledPkg = pkg;
         sInstalledAt = now;
+        // 每代安装递增世代号：只让最新世代处理屏幕广播/扫描，老世代静默退出
+        bumpGen();
         HookReport.log(module, "module_loaded", "pkg=" + pkg + " cl=" + cl);
 
         RomId rom = detectRom();
@@ -457,6 +459,22 @@ public final class AodProbeHook {
         }
     }
 
+    /**
+     * 跨 classloader 查找特效层。
+     * findViewWithTag 用对象相等比较，"dozebeat_layer" 这个 String 常量在不同 classloader
+     * 里是两个不同实例，新世代永远找不到旧层，于是每装一次就多叠一层。
+     */
+    private static View findLayer(ViewGroup vg) {
+        String want = TestLayerView.TAG_MARK;
+        for (int i = 0; i < vg.getChildCount(); i++) {
+            View c = vg.getChildAt(i);
+            if (c == null) continue;
+            Object tag = c.getTag();
+            if (tag != null && want.equals(tag.toString())) return c;
+        }
+        return null;
+    }
+
     private static Context ctxOf(View v) {
         return v.getContext();
     }
@@ -465,7 +483,7 @@ public final class AodProbeHook {
         if (fuseBlown || !ProbeConfig.enabled() || !(rootView instanceof ViewGroup)) return;
         ViewGroup root = (ViewGroup) rootView;
         String mode = ProbeConfig.mode();
-        View existing = root.findViewWithTag(TestLayerView.TAG_MARK);
+        View existing = findLayer(root);
         if (sForceRebuild) {
             sForceRebuild = false;
             if (existing != null) {
@@ -482,7 +500,8 @@ public final class AodProbeHook {
             java.util.List<View> dup = new java.util.ArrayList<>();
             for (int i = 0; i < vg.getChildCount(); i++) {
                 View c = vg.getChildAt(i);
-                if (c != null && TestLayerView.TAG_MARK.equals(c.getTag())) dup.add(c);
+                if (c != null && c.getTag() != null
+                        && TestLayerView.TAG_MARK.equals(c.getTag().toString())) dup.add(c);
             }
             if (dup.size() > 1) {
                 for (int i = dup.size() - 1; i >= 0; i--) {
@@ -567,7 +586,8 @@ public final class AodProbeHook {
         }
         AOD_WINDOWS.put(layer, Boolean.TRUE);
         layer.setVisibility(View.GONE);
-        root.addView(layer, lp);
+        // index=0：特效垫在系统内容下面，AOD 自带的时钟/通知保持在最上层
+        root.addView(layer, 0, lp);
         applyVisibility(layer);
         LAYERS.add(new WeakReference<>(layer));
         startVisibilityWatch();
@@ -596,7 +616,7 @@ public final class AodProbeHook {
     private static void detach(View rootView, String reason) {
         if (!(rootView instanceof ViewGroup)) return;
         ViewGroup root = (ViewGroup) rootView;
-        View layer = root.findViewWithTag(TestLayerView.TAG_MARK);
+        View layer = findLayer(root);
         if (layer == null) return;
         root.removeView(layer);
         HookReport.log(sModule, "detach", "reason=" + reason + " root=" + root.getClass().getName());
@@ -709,7 +729,7 @@ public final class AodProbeHook {
                 String lowCls = root.getClass().getName().toLowerCase();
                 boolean isShade = lowCls.contains("notificationshade");
                 if (!isShade && !root.isShown()) continue;
-                View exist = root.findViewWithTag(TestLayerView.TAG_MARK);
+                View exist = findLayer(root);
                 if (exist != null && exist.getClass() == (EffectSettings.MODE_LINE.equals(ProbeConfig.mode())
                         ? TestLayerView.class : AodEffectView.class)) continue;
                 String low = cls.toLowerCase();
@@ -759,6 +779,28 @@ public final class AodProbeHook {
     /** 唯一可见性入口：启用 + 息屏 + 层在 AOD 窗口里，三者同时满足才可见 */
     private static volatile boolean sWatchStarted = false;
 
+    private static String genKey() {
+        return "dozebeat.gen." + android.os.Process.myPid();
+    }
+
+    private static int myGen() {
+        try {
+            String v = System.getProperty(genKey());
+            return v == null ? 1 : Integer.parseInt(v);
+        } catch (Throwable t) {
+            return 1;
+        }
+    }
+
+    private static int bumpGen() {
+        int g = myGen() + 1;
+        try {
+            System.setProperty(genKey(), String.valueOf(g));
+        } catch (Throwable ignored) {
+        }
+        return g;
+    }
+
     /** 2 秒一次自校正：任何一次广播漏收、世代切换，都能在 2 秒内恢复正确显隐 */
     private static void startVisibilityWatch() {
         if (sWatchStarted) return;
@@ -797,9 +839,11 @@ public final class AodProbeHook {
             IntentFilter screenFilter = new IntentFilter();
             screenFilter.addAction(Intent.ACTION_SCREEN_ON);
             screenFilter.addAction(Intent.ACTION_SCREEN_OFF);
+            final int gen = myGen();
             ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent intent) {
+                    if (gen != myGen()) return;
                     boolean off = Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
                     boolean changed = !sScreenStateKnown || off != sScreenOff;
                     sScreenOff = off;
@@ -824,9 +868,11 @@ public final class AodProbeHook {
             HookReport.report(ctx, sPkg, "screen_receiver", "registered");
             IntentFilter filter = new IntentFilter(CONFIG_ACTION);
             filter.addAction(HIDE_ACTION);
+            final int gen2 = myGen();
             ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent intent) {
+                    if (gen2 != myGen()) return;
                     if (HIDE_ACTION.equals(intent.getAction())) {
                         // 急停：把已经挂上的层从窗口里摘掉，不依赖宿主重启
                         for (WeakReference<View> ref : new ArrayList<>(LAYERS)) {
