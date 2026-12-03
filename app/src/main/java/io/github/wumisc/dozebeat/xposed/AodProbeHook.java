@@ -570,11 +570,27 @@ public final class AodProbeHook {
         root.addView(layer, lp);
         applyVisibility(layer);
         LAYERS.add(new WeakReference<>(layer));
+        startVisibilityWatch();
         registerConfigReceiver(ctx);
         HookReport.log(sModule, "attach", "source=" + source + " mode=" + mode
                 + " root=" + root.getClass().getName() + " children=" + root.getChildCount());
         HookReport.report(ctx, sPkg, "attach", "source=" + source + " mode=" + mode
                 + " root=" + root.getClass().getName() + " children=" + root.getChildCount());
+        final View probe = layer;
+        final ViewGroup probeRoot = root;
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            try {
+                HookReport.report(traceCtx, sPkg, "layer_state",
+                        "vis=" + (probe.getVisibility() == View.VISIBLE ? "V" : "G")
+                                + " " + probe.getWidth() + "x" + probe.getHeight()
+                                + " shown=" + probe.isShown()
+                                + " rootShown=" + probeRoot.isShown()
+                                + " rootSize=" + probeRoot.getWidth() + "x" + probeRoot.getHeight()
+                                + " off=" + !isScreenOn(traceCtx));
+            } catch (Throwable t) {
+                HookReport.report(traceCtx, sPkg, "layer_state", "err=" + t);
+            }
+        }, 1500L);
     }
 
     private static void detach(View rootView, String reason) {
@@ -715,7 +731,22 @@ public final class AodProbeHook {
 
     private static volatile long lastRootScan = 0L;
 
+    /** 屏幕状态跨 classloader 世代共享：新世代不会因为静态字段归零就"以为亮屏" */
+    private static String screenKey() {
+        return "dozebeat.off." + android.os.Process.myPid();
+    }
+
+    private static void restoreScreenState() {
+        if (sScreenStateKnown) return;
+        String v = System.getProperty(screenKey());
+        if ("1".equals(v) || "0".equals(v)) {
+            sScreenOff = "1".equals(v);
+            sScreenStateKnown = true;
+        }
+    }
+
     private static boolean isScreenOn(Context ctx) {
+        restoreScreenState();
         if (sScreenStateKnown) return !sScreenOff;
         try {
             PowerManager pm = (PowerManager) ctx.getSystemService(Service.POWER_SERVICE);
@@ -726,10 +757,27 @@ public final class AodProbeHook {
     }
 
     /** 唯一可见性入口：启用 + 息屏 + 层在 AOD 窗口里，三者同时满足才可见 */
+    private static volatile boolean sWatchStarted = false;
+
+    /** 2 秒一次自校正：任何一次广播漏收、世代切换，都能在 2 秒内恢复正确显隐 */
+    private static void startVisibilityWatch() {
+        if (sWatchStarted) return;
+        sWatchStarted = true;
+        final Handler h = new Handler(Looper.getMainLooper());
+        h.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                for (WeakReference<View> ref : LAYERS) applyVisibility(ref.get());
+                h.postDelayed(this, 2000L);
+            }
+        }, 2000L);
+    }
+
     private static void applyVisibility(View v) {
         if (v == null) return;
         boolean aod = Boolean.TRUE.equals(AOD_WINDOWS.get(v));
-        boolean visible = ProbeConfig.enabled() && !isScreenOn(v.getContext()) && aod;
+        boolean off = !isScreenOn(v.getContext());
+        boolean visible = ProbeConfig.enabled() && off && aod;
         v.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
@@ -740,9 +788,11 @@ public final class AodProbeHook {
     private static void registerConfigReceiver(Context ctx) {
         // 跨 classloader 世代去重：静态字段每个世代各一份，用 System properties 做进程级标记，
         // 否则每代都注册一次广播接收器，一次息屏能触发十几轮扫描+挂载（rebuild 风暴）
-        String regKey = "dozebeat.recv." + android.os.Process.myPid();
-        if (receiverRegistered || System.getProperty(regKey) != null) return;
-        System.setProperty(regKey, "1");
+        restoreScreenState();
+        // 每个 classloader 世代各注册一次：旧世代只用 System property 去重会挡住新世代，
+        // 新世代没有接收器就永远收不到息屏事件（层 GONE，日志里 attach 有、first_frame 没有）
+        if (receiverRegistered) return;
+        receiverRegistered = true;
         try {
             IntentFilter screenFilter = new IntentFilter();
             screenFilter.addAction(Intent.ACTION_SCREEN_ON);
@@ -754,6 +804,10 @@ public final class AodProbeHook {
                     boolean changed = !sScreenStateKnown || off != sScreenOff;
                     sScreenOff = off;
                     sScreenStateKnown = true;
+                    try {
+                        System.setProperty(screenKey(), off ? "1" : "0");
+                    } catch (Throwable ignored) {
+                    }
                     if (changed) {
                         HookReport.report(c, sPkg, "screen_state",
                                 intent.getAction() + " screenOff=" + sScreenOff);
@@ -767,7 +821,6 @@ public final class AodProbeHook {
                     }
                 }
             }, screenFilter);
-            receiverRegistered = true;
             HookReport.report(ctx, sPkg, "screen_receiver", "registered");
             IntentFilter filter = new IntentFilter(CONFIG_ACTION);
             filter.addAction(HIDE_ACTION);
@@ -795,9 +848,9 @@ public final class AodProbeHook {
                     ProbeConfig.apply(intent.getExtras());
                     // App 主动下发配置时允许重建一次层，保证新代码/新参数立刻生效；
                     // 其余路径（扫描、窗口回调）永不重建，避免动画被打断
-                    sForceRebuild = true;
+                    // 只同步参数，不重建：重建会让动画回到满天星第一帧（看起来就是"卡住"）
                     new Handler(Looper.getMainLooper()).postDelayed(
-                            () -> scanExistingRoots(c), 50L);
+                            () -> scanExistingRootsQuiet(c), 50L);
                     boolean wantBurst = intent.getExtras() != null
                             && intent.getExtras().getBoolean(ProbeConfig.KEY_BURST, false);
                     // 统一走 applyConfigToLayers：类型不符原地换层，显隐跟随屏幕状态
