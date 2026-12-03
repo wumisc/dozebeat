@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 24
+        const val BUILD_TAG = 25
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -94,21 +94,12 @@ class AodEffectView @JvmOverloads constructor(
         typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
     }
 
-    // 顶部信息层：时间 / 日期 / 闹钟。AOD 的基本职责，粒子只是氛围
-    private val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.create("sans-serif-thin", Typeface.NORMAL)
-    }
+    // 顶部时间/日期/闹钟已移除：系统 AOD 自己就画，重复画只会压住通知卡片
     private val infoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
-    private var nextAlarmText = ""
-    private var lastAlarmCheck = 0L
-    private var lastClockTrace = 0L
-    private val weekNames = arrayOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
 
     private class Particle {
         /** 文字目标点（归一化） */
@@ -313,8 +304,7 @@ class AodEffectView @JvmOverloads constructor(
         if (lyricEnabled && width > 0) syncLyric()
         if (particles.isEmpty() && width > 0 && height > 0) buildParticles()
         if (particles.isEmpty()) {
-            // 粒子建失败也要有时钟：AOD 的第一职责是看时间
-            drawClock(canvas, width.toFloat(), height.toFloat(), SystemClock.elapsedRealtime())
+            // 这里原来画时钟顶班；系统 AOD 自带时间和日期，重复画只会压住通知卡片
             return
         }
 
@@ -417,114 +407,10 @@ class AodEffectView @JvmOverloads constructor(
         if (cntMid > 0) canvas.drawPoints(ptsMid, 0, cntMid * 2, batchMid)
         if (cntLow > 0) canvas.drawPoints(ptsLow, 0, cntLow * 2, batchLow)
 
-        if (!lyricEnabled) drawArcText(canvas, w, h, fx, fy, t, orbitEnd)
         drawNextLyric(canvas, w, h)
-        drawClock(canvas, w, h, now)
         drawSignature(canvas, w, h)
 
         canvas.restore()
-    }
-
-    /**
-     * 顶部信息层：时:分 + 秒（小号，证明是走着的）、日期星期、下一个闹钟。
-     *
-     * 读的是系统自己的闹钟（AlarmManager.getNextAlarmClock），
-     * 不用申请任何权限，也不用监听——每 30 秒查一次就够。
-     */
-    private var cachedMinuteKey = -1
-    private var cachedTimeText = ""
-    private var cachedDateText = ""
-
-    private fun drawClock(canvas: Canvas, w: Float, h: Float, now: Long) {
-        val cal = java.util.Calendar.getInstance()
-        val minuteKey = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
-        if (minuteKey != cachedMinuteKey) {
-            cachedMinuteKey = minuteKey
-            cachedTimeText = String.format("%02d:%02d",
-                cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE))
-            cachedDateText = String.format("%d月%d日 %s",
-                cal.get(java.util.Calendar.MONTH) + 1,
-                cal.get(java.util.Calendar.DAY_OF_MONTH),
-                weekNames[cal.get(java.util.Calendar.DAY_OF_WEEK) - 1])
-        }
-        val hh = cal.get(java.util.Calendar.HOUR_OF_DAY)
-        val mm = cal.get(java.util.Calendar.MINUTE)
-        val ss = cal.get(java.util.Calendar.SECOND)
-        val timeText = cachedTimeText
-        val secText = String.format("%02d", ss)
-
-        val clockSize = h * 0.062f
-        clockPaint.textSize = clockSize
-        clockPaint.alpha = 205
-        val baseY = h * 0.20f
-        val timeW = clockPaint.measureText(timeText)
-        canvas.drawText(timeText, w / 2f - clockSize * 0.22f, baseY, clockPaint)
-
-        clockPaint.textSize = clockSize * 0.42f
-        clockPaint.alpha = 150
-        canvas.drawText(secText, w / 2f + timeW / 2f + clockSize * 0.10f, baseY, clockPaint)
-
-        infoPaint.textSize = h * 0.0195f
-        infoPaint.alpha = 140
-        val dateText = cachedDateText
-        canvas.drawText(dateText, w / 2f, baseY + h * 0.032f, infoPaint)
-
-        if (now - lastAlarmCheck > 30_000L || nextAlarmText.isEmpty()) {
-            lastAlarmCheck = now
-            nextAlarmText = readNextAlarm()
-        }
-        infoPaint.alpha = 115
-        infoPaint.textSize = h * 0.0165f
-        canvas.drawText(nextAlarmText, w / 2f, baseY + h * 0.056f, infoPaint)
-
-        // 每 60 秒落一条 trace，日志里能确认时钟这条渲染路径真的跑到了
-        if (now - lastClockTrace > 60_000L) {
-            lastClockTrace = now
-            emitTrace("clock_drawn " + timeText + " alarm=" + nextAlarmText)
-        }
-    }
-
-    /**
-     * 文字环绕指纹：把整行字按字距铺在指纹环外沿的弧上，整体缓慢旋转。
-     *
-     * 粒子散开绕环之后才出现，和粒子同色，形成"外圈文字 + 内圈粒子"的双层结构。
-     */
-    private fun drawArcText(
-        canvas: Canvas,
-        w: Float,
-        h: Float,
-        fx: Float,
-        fy: Float,
-        t: Long,
-        orbitEnd: Long,
-    ) {
-        if (t < orbitEnd) return
-        val chars = text.take(24)
-        if (chars.isEmpty()) return
-        val fade = ((t - orbitEnd).toFloat() / 1200f).coerceIn(0f, 1f)
-
-        val radius = h * 0.135f
-        val baseDeg = -90f + (t / 1000f) * 9f
-        val spanDeg = minOf(150f, chars.length * 8.4f)
-        val stepDeg = if (chars.length > 1) spanDeg / (chars.length - 1) else 0f
-
-        textPaint.color = color
-        textPaint.textAlign = Paint.Align.CENTER
-        textPaint.textSize = h * 0.03f
-        textPaint.alpha = (200 * fade).toInt().coerceIn(0, 255)
-        textPaint.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-
-        chars.forEachIndexed { i, ch ->
-            val deg = baseDeg - spanDeg / 2f + stepDeg * i
-            val rad = Math.toRadians(deg.toDouble())
-            val x = fx + cos(rad).toFloat() * radius
-            val y = fy + sin(rad).toFloat() * radius
-            val shimmer = sin(t / 620f + i) * 0.5f
-            canvas.save()
-            canvas.rotate(deg + 90f, x, y)
-            canvas.drawText(ch.toString(), x, y + shimmer, textPaint)
-            canvas.restore()
-        }
     }
 
     /**
@@ -568,21 +454,6 @@ class AodEffectView @JvmOverloads constructor(
         infoPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
 
-    private fun readNextAlarm(): String = try {
-        val am = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
-        val next = am.nextAlarmClock
-        if (next == null) "无闹钟"
-        else {
-            val cal = java.util.Calendar.getInstance().apply { timeInMillis = next.triggerTime }
-            String.format(
-                "闹钟 %02d:%02d",
-                cal.get(java.util.Calendar.HOUR_OF_DAY),
-                cal.get(java.util.Calendar.MINUTE),
-            )
-        }
-    } catch (_: Throwable) {
-        "无闹钟"
-    }
 
     /**
      * 歌词同步：换句时不重播满天星，直接把粒子放到文字位置上重新采样，
@@ -690,7 +561,8 @@ class AodEffectView @JvmOverloads constructor(
             p.ty = ny
             // 星星起点：避开文字中轴带，让"聚字"这一段看得出方向感
             p.sx = rand.nextFloat()
-            p.sy = rand.nextFloat()
+            // 顶部 32% 是系统通知卡片区，星星不要落进去，否则像"脏点"
+            p.sy = 0.32f + rand.nextFloat() * 0.62f
             p.phase = rand.nextFloat() * 6.283f
             p.delay = (rand.nextFloat() * 260f).toLong()
             p.radius = ((grid * 0.95f + 0.7f) * 0.82f).coerceIn(1.2f, 3.6f) +
