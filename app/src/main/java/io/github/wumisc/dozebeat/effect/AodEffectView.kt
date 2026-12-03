@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 26
+        const val BUILD_TAG = 27
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -149,17 +149,22 @@ class AodEffectView @JvmOverloads constructor(
         override fun doFrame(frameTimeNanos: Long) {
             if (!running) return
             val now = SystemClock.elapsedRealtime()
-            // 三级降频：入场 9fps → 稳定 5fps → 长时 1fps（AOD 停留越久越省电）
+            // 分级降频：入场 9fps → 成形 6fps → 绕环 2fps → 长时 1fps
             val age = now - animStart
             val interval = when {
-                age > 60_000L -> 1000L
-                age > 14_000L -> 200L
+                age > 30_000L -> 1000L
+                age > 9_000L -> 500L
+                age > 3_000L -> 160L
                 else -> FRAME_MS
             }
             if (now - lastFrameAt >= interval) {
                 lastFrameAt = now
-                invalidate()
-                (parent as? android.view.View)?.invalidate()
+                invalidateDirty()
+            }
+            if (age > 9_000L) {
+                // 长时阶段不再每帧占一个 vsync 回调，改为普通延时，减少唤醒
+                postDelayed(ticker, interval)
+                return
             }
             android.view.Choreographer.getInstance().postFrameCallback(this)
         }
@@ -168,9 +173,43 @@ class AodEffectView @JvmOverloads constructor(
     private val ticker = object : Runnable {
         override fun run() {
             if (!running) return
-            invalidate()
-            postDelayed(this, FRAME_MS)
+            invalidateDirty()
+            val age = SystemClock.elapsedRealtime() - animStart
+            postDelayed(this, if (age > 30_000L) 1000L else 500L)
         }
+    }
+
+    /**
+     * 脏矩形失效：绕环阶段的绘制区域只有指纹环那么大（约 560x300），
+     * 不再整屏 1280x2772 重绘——这是功耗最大的一处浪费。
+     */
+    private fun invalidateDirty() {
+        val r = dirtyRect()
+        if (r == null) invalidate() else invalidate(r.left, r.top, r.right, r.bottom)
+    }
+
+    private fun dirtyRect(): android.graphics.Rect? {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return null
+        val age = SystemClock.elapsedRealtime() - animStart
+        // 满天星和聚字阶段粒子铺满屏幕，脏矩形没有意义，直接整屏
+        if (age < 9_000L) return null
+        val fx = (if (fodNormX.isNaN()) 0.5f else fodNormX) * w
+        val fy = (if (fodNormY.isNaN()) 0.865f else fodNormY) * h
+        val rx = 300f
+        val ry = 200f
+        val r = android.graphics.Rect(
+            (fx - rx).toInt(), (fy - ry).toInt(),
+            (fx + rx).toInt(), (fy + ry).toInt(),
+        )
+        if (signature.isNotBlank()) {
+            r.union(0, (h * 0.615f).toInt(), w, (h * 0.675f).toInt())
+        }
+        if (lyricEnabled && lyricNext.isNotBlank()) {
+            r.union(0, (h * 0.685f).toInt(), w, (h * 0.72f).toInt())
+        }
+        return r
     }
 
     init {
@@ -261,7 +300,8 @@ class AodEffectView @JvmOverloads constructor(
         if (running) return
         running = true
         lastFrameAt = 0L
-        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+        // 不开 LAYER_TYPE_HARDWARE：整屏 1280x2772 每帧重传纹理，是最大的功耗来源
+        setLayerType(android.view.View.LAYER_TYPE_NONE, null)
         try {
             android.view.Choreographer.getInstance().postFrameCallback(frameCallback)
         } catch (_: Throwable) {
@@ -294,13 +334,21 @@ class AodEffectView @JvmOverloads constructor(
         val nowStats = SystemClock.elapsedRealtime()
         if (frameWindowStart == 0L) frameWindowStart = nowStats
         frameCount++
-        if (nowStats - frameWindowStart > 5000L) {
+        if (nowStats - frameWindowStart > 30_000L) {
             emitTrace("fps=" + frameCount + " in " + (nowStats - frameWindowStart) + "ms")
             frameCount = 0
             frameWindowStart = nowStats
         }
-        // 首帧 buffer 未初始化时，HyperOS 合层偶尔会露出默认清屏色，先强制清透明
-        canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+        // 清屏也要跟着脏矩形走：绕环阶段只清指纹环那块，不再整屏清
+        val dirty = dirtyRect()
+        if (dirty == null) {
+            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+        } else {
+            canvas.save()
+            canvas.clipRect(dirty)
+            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+            canvas.restore()
+        }
         if (lyricEnabled && width > 0) syncLyric()
         if (particles.isEmpty() && width > 0 && height > 0) buildParticles()
         if (particles.isEmpty()) {
