@@ -17,11 +17,18 @@ class HookEventReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         try {
             val event = intent.getStringExtra("event") ?: return
+            val detail = intent.getStringExtra("detail") ?: ""
+            val ts = intent.getLongExtra("ts", System.currentTimeMillis())
+            // 同一事件被多条广播/多个接收器重复送达时只落一条，否则日志里一次息屏四条
+            val key = event + "|" + detail
+            if (key == lastKey && ts - lastTs < 300L) return
+            lastKey = key
+            lastTs = ts
             val obj = JSONObject()
-                .put("ts", intent.getLongExtra("ts", System.currentTimeMillis()))
+                .put("ts", ts)
                 .put("process", intent.getStringExtra("process") ?: "?")
                 .put("event", event)
-                .put("detail", intent.getStringExtra("detail") ?: "")
+                .put("detail", detail)
             val file = File(context.filesDir, EVENTS_FILE)
             if (file.length() > MAX_BYTES) {
                 val bak = File(context.filesDir, "$EVENTS_FILE.1")
@@ -35,6 +42,8 @@ class HookEventReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private var lastKey: String? = null
+        private var lastTs = 0L
         const val EVENTS_FILE = "hook_events.jsonl"
         private const val MAX_BYTES = 256L * 1024
     }

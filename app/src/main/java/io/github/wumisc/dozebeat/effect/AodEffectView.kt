@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
         const val TAG_MARK = "dozebeat_layer"
 
         /** 渲染版本：挂在视图上的旧实例靠它识别自己是不是上一版，避免 hot reload 后永远复用旧代码 */
-        const val BUILD_TAG = 30
+        const val BUILD_TAG = 31
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -630,8 +630,8 @@ class AodEffectView @JvmOverloads constructor(
             particles.add(p)
         }
 
-        // 2) 环粒子：只留 60 个，绕指纹一圈够用，多了就是一团红雾
-        val ringCount = 60
+        // 2) 环粒子：150 个。60 个铺不满一圈，肉眼看起来像"指纹没了"
+        val ringCount = 150
         repeat(ringCount) { i ->
             val p = Particle()
             p.isRing = true
@@ -639,8 +639,8 @@ class AodEffectView @JvmOverloads constructor(
             p.sy = 0.30f + rand.nextFloat() * 0.62f
             p.phase = rand.nextFloat() * 6.283f
             p.delay = (rand.nextFloat() * 400f).toLong()
-            p.radius = 1.6f + rand.nextFloat() * 1.6f
-            p.ringR = 96f + rand.nextFloat() * 54f
+            p.radius = 1.8f + rand.nextFloat() * 1.8f
+            p.ringR = 88f + rand.nextFloat() * 62f
             p.ringA = i.toFloat() / ringCount * 6.283f + rand.nextFloat() * 0.15f
             p.ringW = 0.95f + rand.nextFloat() * 0.55f
             p.tx = fx / w
