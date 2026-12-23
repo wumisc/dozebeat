@@ -1,5 +1,6 @@
 package io.github.wumisc.dozebeat.xposed;
 
+import android.app.KeyguardManager;
 import android.app.Service;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -9,6 +10,7 @@ import android.os.Looper;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.service.dreams.DreamService;
 import android.view.Gravity;
 import android.view.View;
@@ -18,6 +20,8 @@ import android.widget.FrameLayout;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.lang.reflect.Field;
@@ -74,11 +78,22 @@ public final class AodProbeHook {
 
     private static volatile boolean sScreenOff = false;
     private static volatile boolean sScreenStateKnown = false;
+    private static volatile long sScreenStateAt = 0L;
 
     /** 只有 AOD/doze 窗口里的层才允许 VISIBLE，普通窗口一律 GONE */
     private static final java.util.Map<View, Boolean> AOD_WINDOWS =
             java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
     private static final List<WeakReference<View>> LAYERS = new ArrayList<>();
+
+    /** 官方「息屏与锁屏编辑」(com.miui.aod) 插件生命周期：只有它说进入 AOD 才允许显示 */
+    private static volatile boolean sPluginHooked = false;
+    private static volatile boolean sAodStarted = false;
+    private static volatile String sDozeState = "";
+    private static volatile WeakReference<ViewGroup> sOfficialContainer = null;
+    private static volatile WeakReference<Context> sLastContext = null;
+    private static volatile boolean sInstallingPluginHooks = false;
+    private static final java.util.Set<String> HOOKED_PLUGIN_CLASSES =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
     private static volatile XposedModule sModule;
     private static volatile String sPkg = "";
@@ -179,8 +194,10 @@ public final class AodProbeHook {
         scanCandidateClasses(module, pkg, cl, rom);
         hookDreamLifecycle(module, pkg, cl);
         hookWindowManager(module, pkg, cl);
+        hookAodPluginClasses(module, pkg, cl);
         // 回填上一代下发的配置（文字/颜色/开关），否则新世代会用默认值重建
         ProbeConfig.restore();
+        restoreAodState();
     }
 
     /**
@@ -304,6 +321,459 @@ public final class AodProbeHook {
             HookReport.log(module, "hook_skip", "DreamService: " + t);
             HookReport.report(appContext(cl), pkg, "hook_skip", "DreamService: " + t);
         }
+    }
+
+    // ---------------- 官方息屏插件（com.miui.aod 由 SystemUI 以插件类加载器加载） ----------------
+
+    /**
+     * 用户上传的「息屏与锁屏编辑」APK 就是官方 AOD 宿主：
+     *  - com.miui.aod.doze.DozeServicePluginImpl 实现 SystemUI 的 DozeServicePlugin，
+     *    由 SystemUI 在进程内用插件 ClassLoader 加载；
+     *  - onDreamingStarted(ViewGroup) / onDreamingStopped() 是官方 AOD 生命周期的"开/关"；
+     *  - 传入的 ViewGroup 是官方 AOD 容器（不是通知栏/状态栏），往这里挂特效就不会再动
+     *    NotificationShadeWindowView 的子 View 顺序；
+     *  - DozeMachine.transitionTo 带出官方状态：DOZE_AOD 才是真息屏显示，
+     *    DOZE_PULSING（通知脉冲）/ DOZE_AOD_PAUSED / FINISH 一律不显示。
+     *
+     * 插件类不在 SystemUI 默认 ClassLoader 里，所以 hook 一次 ClassLoader.loadClass，
+     * 等 com.miui.aod.doze.* 被加载出来时再给它挂生命周期 hook。
+     */
+    private static volatile boolean sClWatcherInstalled = false;
+
+    private static void hookAodPluginClasses(XposedModule module, String pkg, ClassLoader cl) {
+        if (!SYSTEMUI.equals(pkg) && !"com.miui.aod".equals(pkg)) return;
+        // 如果 onPackageLoaded 直接给到了插件包 com.miui.aod 的 ClassLoader，直接挂生命周期
+        try {
+            Class<?> direct = Class.forName("com.miui.aod.doze.DozeServicePluginImpl", false, cl);
+            if (direct != null) installPluginHooks(module, direct);
+            Class<?> dm = Class.forName("com.miui.aod.doze.DozeMachine", false, cl);
+            if (dm != null) installPluginHooks(module, dm);
+        } catch (Throwable ignored) {
+        }
+        if (sClWatcherInstalled || sPluginHooked) return;
+        try {
+            Class<?> loaderCls = Class.forName("java.lang.ClassLoader", false, cl);
+            sClWatcherInstalled = true;
+            Method loadClass = loaderCls.getDeclaredMethod("loadClass", String.class, boolean.class);
+            module.hook(loadClass)
+                    .setId("doze.plugin.loadClass")
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        Object r;
+                        try {
+                            r = chain.proceed();
+                        } catch (Throwable t) {
+                            sneakyThrow(t);
+                            return null;
+                        }
+                        try {
+                            if (r instanceof Class) {
+                                List<?> args = chain.getArgs();
+                                if (args.size() >= 1 && args.get(0) instanceof String) {
+                                    String n = (String) args.get(0);
+                                    if (n.startsWith("com.miui.aod.doze.")) {
+                                        installPluginHooks(module, (Class<?>) r);
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                        return r;
+                    });
+            HookReport.log(module, "hook_installed", "AOD plugin classloader watcher");
+            // 如果插件类已经加载过（模块晚注入），从各线程上下文 ClassLoader 里找一遍
+            scanLoadedAodClasses(module, cl);
+        } catch (Throwable t) {
+            HookReport.log(module, "hook_skip", "AOD plugin loadClass: " + t);
+            HookReport.report(appContext(cl), pkg, "hook_skip", "AOD plugin loadClass: " + t);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void sneakyThrow(Throwable t) throws T {
+        throw (T) t;
+    }
+
+    private static void scanLoadedAodClasses(XposedModule module, ClassLoader cl) {
+        String[] names = {
+                "com.miui.aod.doze.DozeServicePluginImpl",
+                "com.miui.aod.doze.DozeService",
+                "com.miui.aod.doze.DozeMachine"
+        };
+        java.util.Set<ClassLoader> loaders = new java.util.HashSet<>();
+        if (cl != null) loaders.add(cl);
+        try {
+            ClassLoader sys = ClassLoader.getSystemClassLoader();
+            if (sys != null) loaders.add(sys);
+        } catch (Throwable ignored) {
+        }
+        try {
+            for (Thread t : Thread.getAllStackTraces().keySet()) {
+                ClassLoader l = t.getContextClassLoader();
+                if (l != null) loaders.add(l);
+            }
+        } catch (Throwable ignored) {
+        }
+        // SystemUI 插件 ClassLoader 是 PathClassLoader，可能不是线程 context loader；
+        // 从已加载类里反查父加载器再试一次。
+        try {
+            Class<?> sysui = Class.forName("com.android.systemui.SystemUIApplication", false, cl);
+            ClassLoader l = sysui.getClassLoader();
+            if (l != null) loaders.add(l);
+        } catch (Throwable ignored) {
+        }
+        for (ClassLoader l : loaders) {
+            for (String n : names) {
+                try {
+                    Class<?> c = Class.forName(n, false, l);
+                    if (c != null) installPluginHooks(module, c);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static synchronized void installPluginHooks(XposedModule module, Class<?> c) {
+        if (c == null || fuseBlown) return;
+        String name = c.getName();
+        if (!HOOKED_PLUGIN_CLASSES.add(name)) return;
+        if (sInstallingPluginHooks) return;
+        sInstallingPluginHooks = true;
+        try {
+            boolean hooked = false;
+            if (name.endsWith(".DozeServicePluginImpl") || name.endsWith(".DozeService")) {
+                String prefix = name.endsWith(".DozeServicePluginImpl") ? "doze.plugin" : "doze.service";
+                try {
+                    Method start = c.getDeclaredMethod("onDreamingStarted", ViewGroup.class);
+                    module.hook(start)
+                            .setId(prefix + ".start")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                Object r;
+                                try {
+                                    r = chain.proceed();
+                                } catch (Throwable t) {
+                                    sneakyThrow(t);
+                                    return null;
+                                }
+                                guard(() -> {
+                                    List<?> args = chain.getArgs();
+                                    ViewGroup container = (args.size() >= 1 && args.get(0) instanceof ViewGroup)
+                                            ? (ViewGroup) args.get(0) : null;
+                                    onOfficialAodStarted(container, prefix);
+                                }, module);
+                                return r;
+                            });
+                    hooked = true;
+                } catch (Throwable t) {
+                    HookReport.log(module, "hook_skip", name + ".onDreamingStarted: " + t);
+                }
+                try {
+                    Method stop = c.getDeclaredMethod("onDreamingStopped");
+                    module.hook(stop)
+                            .setId(prefix + ".stop")
+                            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                            .intercept(chain -> {
+                                try {
+                                    onOfficialAodStopped(prefix);
+                                } catch (Throwable t) {
+                                    HookReport.log(module, "aod_stop_failed", String.valueOf(t));
+                                }
+                                Object r;
+                                try {
+                                    r = chain.proceed();
+                                } catch (Throwable t) {
+                                    sneakyThrow(t);
+                                    return null;
+                                }
+                                return r;
+                            });
+                    hooked = true;
+                } catch (Throwable t) {
+                    HookReport.log(module, "hook_skip", name + ".onDreamingStopped: " + t);
+                }
+            } else if (name.endsWith(".DozeMachine")) {
+                try {
+                    Method transition = null;
+                    for (Method m : c.getDeclaredMethods()) {
+                        if ("transitionTo".equals(m.getName()) && m.getParameterTypes().length == 2) {
+                            transition = m;
+                            break;
+                        }
+                    }
+                    if (transition != null) {
+                        final Method tm = transition;
+                        module.hook(tm)
+                                .setId("doze.machine.transition")
+                                .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                                .intercept(chain -> {
+                                    Object r;
+                                    try {
+                                        r = chain.proceed();
+                                    } catch (Throwable t) {
+                                        sneakyThrow(t);
+                                        return null;
+                                    }
+                                    guard(() -> {
+                                        List<?> args = chain.getArgs();
+                                        if (args.size() >= 1 && args.get(0) != null) {
+                                            onDozeStateChanged(args.get(0).toString());
+                                        }
+                                    }, module);
+                                    return r;
+                                });
+                        hooked = true;
+                    }
+                } catch (Throwable t) {
+                    HookReport.log(module, "hook_skip", name + ".transitionTo: " + t);
+                }
+            }
+            if (hooked) {
+                sPluginHooked = true;
+                try {
+                    System.setProperty(pluginKey(), "1");
+                } catch (Throwable ignored) {
+                }
+                HookReport.log(module, "plugin_hooked", name);
+                HookReport.report(appContext(c.getClassLoader()), sPkg, "plugin_hooked", name);
+            }
+        } finally {
+            sInstallingPluginHooks = false;
+        }
+    }
+
+    private static String pluginKey() {
+        return "dozebeat.plugin." + android.os.Process.myPid();
+    }
+
+    private static String aodKey() {
+        return "dozebeat.aod." + android.os.Process.myPid();
+    }
+
+    private static String dozeStateKey() {
+        return "dozebeat.doze." + android.os.Process.myPid();
+    }
+
+    private static boolean isPluginMode() {
+        if (sPluginHooked) return true;
+        try {
+            return "1".equals(System.getProperty(pluginKey()));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 官方 AOD 是否处于"息屏显示"激活状态（跨 classloader 世代从 System property 读取） */
+    private static boolean isOfficialAodStarted() {
+        try {
+            if ("1".equals(System.getProperty(aodKey()))) return true;
+            if ("0".equals(System.getProperty(aodKey()))) return false;
+        } catch (Throwable ignored) {
+        }
+        return sAodStarted;
+    }
+
+    private static String currentDozeState() {
+        try {
+            String v = System.getProperty(dozeStateKey());
+            if (v != null && !v.isEmpty()) return v;
+        } catch (Throwable ignored) {
+        }
+        return sDozeState == null ? "" : sDozeState;
+    }
+
+    private static void restoreAodState() {
+        try {
+            String a = System.getProperty(aodKey());
+            if ("1".equals(a)) sAodStarted = true;
+            else if ("0".equals(a)) sAodStarted = false;
+            String st = System.getProperty(dozeStateKey());
+            if (st != null && !st.isEmpty()) sDozeState = st;
+            String p = System.getProperty(pluginKey());
+            if ("1".equals(p)) sPluginHooked = true;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void setAodStarted(boolean on) {
+        sAodStarted = on;
+        try {
+            System.setProperty(aodKey(), on ? "1" : "0");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Context lastContext() {
+        try {
+            WeakReference<Context> ref = sLastContext;
+            if (ref != null) {
+                Context c = ref.get();
+                if (c != null) return c;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return appContext(ClassLoader.getSystemClassLoader());
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * 类似"息屏文件"的官方状态落盘：每次 AOD 开始/停止/状态变化写一份
+     *  /data/user/0 或 /data/user_de/0 下 com.android.systemui/files/dozebeat_aod_state.txt，
+     * 方便诊断与 App 侧通过 root 读取当前到底在 AOD 还是锁屏。
+     */
+    private static void writeAodStateFile(Context ctx, String reason) {
+        if (ctx == null) ctx = lastContext();
+        if (ctx == null) return;
+        try {
+            File dir = null;
+            try {
+                dir = ctx.getFilesDir();
+            } catch (Throwable ignored) {
+            }
+            if (dir == null) {
+                try {
+                    dir = ctx.createDeviceProtectedStorageContext().getFilesDir();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (dir == null) return;
+            File f = new File(dir, "dozebeat_aod_state.txt");
+            String body = "aod=" + (isOfficialAodStarted() ? "1" : "0")
+                    + "\nstate=" + currentDozeState()
+                    + "\ninteractive=" + (isScreenOn(ctx) ? "1" : "0")
+                    + "\nkeyguard=" + (isKeyguardVisible(ctx) ? "1" : "0")
+                    + "\nreason=" + reason
+                    + "\nts=" + System.currentTimeMillis()
+                    + "\npid=" + android.os.Process.myPid()
+                    + "\n";
+            try (FileOutputStream fos = new FileOutputStream(f)) {
+                fos.write(body.getBytes("UTF-8"));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void onOfficialAodStarted(final ViewGroup container, String from) {
+        Context ctx = container != null ? container.getContext() : lastContext();
+        if (ctx != null) sLastContext = new WeakReference<>(ctx);
+        setAodStarted(true);
+        if (container != null) {
+            sOfficialContainer = new WeakReference<>(container);
+        }
+        try {
+            if (currentDozeState().isEmpty()) {
+                System.setProperty(dozeStateKey(), "DOZE_AOD");
+                sDozeState = "DOZE_AOD";
+            }
+        } catch (Throwable ignored) {
+        }
+        writeAodStateFile(ctx, "aod_started:" + from);
+        HookReport.report(ctx, sPkg, "aod_official",
+                "started from=" + from + " container="
+                        + (container == null ? "null" : container.getClass().getName()
+                        + " " + container.getWidth() + "x" + container.getHeight()));
+        HookReport.log(sModule, "aod_official", "started from=" + from);
+        final Context fctx = ctx;
+        final Handler h = new Handler(Looper.getMainLooper());
+        Runnable r = () -> {
+            try {
+                if (!isOfficialAodStarted()) return;
+                if (isScreenOn(fctx) || isKeyguardVisible(fctx)) {
+                    for (WeakReference<View> ref : new ArrayList<>(LAYERS)) applyVisibility(ref.get());
+                    return;
+                }
+                ViewGroup target = container;
+                if (target == null) {
+                    WeakReference<ViewGroup> ref = sOfficialContainer;
+                    if (ref != null) target = ref.get();
+                }
+                if (target != null) {
+                    attach(target, "official_aod:" + from);
+                } else {
+                    sAllowLegacyScan = true;
+                    lastRootScan = 0L;
+                    try {
+                        scanExistingRoots(fctx == null ? lastContext() : fctx);
+                    } finally {
+                        sAllowLegacyScan = false;
+                    }
+                }
+            } catch (Throwable t) {
+                HookReport.log(sModule, "aod_attach_failed", String.valueOf(t));
+            }
+        };
+        h.post(r);
+        h.postDelayed(r, 350L);
+    }
+
+    private static void onOfficialAodStopped(String from) {
+        Context ctx = lastContext();
+        setAodStarted(false);
+        try {
+            System.setProperty(dozeStateKey(), "FINISH");
+            sDozeState = "FINISH";
+        } catch (Throwable ignored) {
+        }
+        detachAllLayers("official_stop:" + from);
+        writeAodStateFile(ctx, "aod_stopped:" + from);
+        HookReport.report(ctx, sPkg, "aod_official", "stopped from=" + from);
+        HookReport.log(sModule, "aod_official", "stopped from=" + from);
+    }
+
+    private static void onDozeStateChanged(String state) {
+        if (state == null || state.isEmpty()) return;
+        String prev = currentDozeState();
+        if (state.equals(prev)) return;
+        sDozeState = state;
+        try {
+            System.setProperty(dozeStateKey(), state);
+        } catch (Throwable ignored) {
+        }
+        Context ctx = lastContext();
+        HookReport.report(ctx, sPkg, "doze_state", prev + " -> " + state);
+        writeAodStateFile(ctx, "doze_state:" + state);
+        if ("FINISH".equals(state)) {
+            // 官方状态机结束 doze：立刻摘掉特效层，锁屏/桌面绝不可能看到
+            setAodStarted(false);
+            detachAllLayers("doze_finish");
+            return;
+        }
+        for (WeakReference<View> ref : new ArrayList<>(LAYERS)) applyVisibility(ref.get());
+    }
+
+    private static void detachAllLayers(String reason) {
+        java.util.List<View> copy = new ArrayList<>();
+        for (WeakReference<View> ref : new ArrayList<>(LAYERS)) {
+            View v = ref.get();
+            if (v != null) copy.add(v);
+        }
+        try {
+            WeakReference<ViewGroup> ref = sOfficialContainer;
+            ViewGroup c = ref == null ? null : ref.get();
+            if (c != null) {
+                View l = findLayer(c);
+                if (l != null && !copy.contains(l)) copy.add(l);
+            }
+        } catch (Throwable ignored) {
+        }
+        for (View v : copy) {
+            try {
+                v.setVisibility(View.GONE);
+                if (v.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) v.getParent()).removeView(v);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        LAYERS.clear();
+        AOD_WINDOWS.clear();
+        // 下次 AOD 重新建层，不能被 15 秒节流挡住
+        sLastCreateAt = 0L;
+        HookReport.log(sModule, "detach_all", reason + " removed=" + copy.size());
+        HookReport.report(lastContext(), sPkg, "detach_all", reason + " removed=" + copy.size());
     }
 
     // ---------------- S2 WindowManagerGlobal ----------------
@@ -483,6 +953,11 @@ public final class AodProbeHook {
 
     private static synchronized void attach(View rootView, String source) {
         if (fuseBlown || !ProbeConfig.enabled() || !(rootView instanceof ViewGroup)) return;
+        // 官方 AOD 插件已接管时，只允许挂到它给的官方 AOD 容器/兜底根，
+        // 不再碰 NotificationShadeWindowView，避免影响通知、状态栏子 View 结构
+        if (isPluginMode() && !source.startsWith("official_aod") && !"aod_fallback".equals(source)) {
+            return;
+        }
         ViewGroup root = (ViewGroup) rootView;
         String mode = ProbeConfig.mode();
         View existing = findLayer(root);
@@ -588,8 +1063,13 @@ public final class AodProbeHook {
         }
         AOD_WINDOWS.put(layer, Boolean.TRUE);
         layer.setVisibility(View.GONE);
-        // index=0：特效垫在系统内容下面，AOD 自带的时钟/通知保持在最上层
-        root.addView(layer, 0, lp);
+        // 追加到末尾再设负 Z：特效垫在系统内容下面，同时不改变 NotificationShadeWindowView
+        // 原有子 View 的索引（插到 0 会让状态栏/通知代码的 getChildAt 假设错位，通知一来就出怪现象）
+        root.addView(layer, lp);
+        try {
+            layer.setTranslationZ(-1f);
+        } catch (Throwable ignored) {
+        }
         applyVisibility(layer);
         LAYERS.add(new WeakReference<>(layer));
         startVisibilityWatch();
@@ -621,6 +1101,9 @@ public final class AodProbeHook {
         View layer = findLayer(root);
         if (layer == null) return;
         root.removeView(layer);
+        LAYERS.removeIf(ref -> ref.get() == layer);
+        AOD_WINDOWS.remove(layer);
+        sLastCreateAt = 0L;
         HookReport.log(sModule, "detach", "reason=" + reason + " root=" + root.getClass().getName());
         HookReport.report(root.getContext(), sPkg, "detach",
                 "reason=" + reason + " root=" + root.getClass().getName());
@@ -690,8 +1173,11 @@ public final class AodProbeHook {
         return sb.toString();
     }
 
+    private static volatile boolean sAllowLegacyScan = false;
+
     private static void scanExistingRoots(Context ctx) {
         try {
+            if (isPluginMode() && !sAllowLegacyScan) return;
             long now = System.currentTimeMillis();
             if (now - lastRootScan < 3000L) return;
             lastRootScan = now;
@@ -742,7 +1228,7 @@ public final class AodProbeHook {
                 if (!low.contains("notificationshade") && !low.contains("shade")) continue;
 
                 HookReport.report(ctx, sPkg, "root_scan_hit", cls + " " + w + "x" + h);
-                attach(root, "existing_root");
+                attach(root, isPluginMode() ? "aod_fallback" : "existing_root");
             }
             HookReport.report(ctx, sPkg, "root_scan", seen.toString());
             lastRootScan = System.currentTimeMillis();
@@ -768,13 +1254,24 @@ public final class AodProbeHook {
     }
 
     private static boolean isScreenOn(Context ctx) {
-        restoreScreenState();
-        if (sScreenStateKnown) return !sScreenOff;
+        // 不信任可能过期的缓存：亮屏/锁屏必须立即隐藏特效，以 PowerManager 实测为准
         try {
             PowerManager pm = (PowerManager) ctx.getSystemService(Service.POWER_SERVICE);
-            return pm == null || pm.isInteractive();
+            if (pm != null) return pm.isInteractive();
+        } catch (Throwable ignored) {
+        }
+        restoreScreenState();
+        if (sScreenStateKnown) return !sScreenOff;
+        return true;
+    }
+
+    /** 当前是否为锁屏亮屏态（屏幕亮着 + Keyguard 锁着）：此状态严禁显示特效 */
+    private static boolean isKeyguardVisible(Context ctx) {
+        try {
+            KeyguardManager km = (KeyguardManager) ctx.getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked() && isScreenOn(ctx);
         } catch (Throwable t) {
-            return true;
+            return false;
         }
     }
 
@@ -812,17 +1309,40 @@ public final class AodProbeHook {
             @Override
             public void run() {
                 for (WeakReference<View> ref : LAYERS) applyVisibility(ref.get());
-                h.postDelayed(this, 2000L);
+                h.postDelayed(this, 1000L);
             }
-        }, 2000L);
+        }, 1000L);
     }
 
     private static void applyVisibility(View v) {
         if (v == null) return;
         boolean aod = Boolean.TRUE.equals(AOD_WINDOWS.get(v));
-        boolean off = !isScreenOn(v.getContext());
-        boolean visible = ProbeConfig.enabled() && off && aod;
-        v.setVisibility(visible ? View.VISIBLE : View.GONE);
+        Context ctx = v.getContext();
+        boolean screenOn = isScreenOn(ctx);
+        boolean keyguard = isKeyguardVisible(ctx);
+        boolean plugin = isPluginMode();
+        boolean started = isOfficialAodStarted();
+        String state = currentDozeState();
+        // 官方状态机：只有 DOZE_AOD 是真息屏显示；DOZE_PULSING（通知脉冲）/
+        // DOZE_AOD_PAUSED / DOZE_AOD_PAUSING / FINISH 全部隐藏。
+        // 若状态机 hook 未命中（state 为空），退回只依赖 onDreamingStarted/Stopped。
+        boolean stateOk = !plugin || state.isEmpty() || "DOZE_AOD".equals(state);
+        // 1 是 1、2 是 2：必须同时满足官方 AOD 已开始 + 屏幕熄灭 + 非锁屏亮屏态
+        boolean visible = ProbeConfig.enabled() && aod && !screenOn && !keyguard
+                && (!plugin || (started && stateOk));
+        int want = visible ? View.VISIBLE : View.GONE;
+        if (v.getVisibility() == want) return;
+        v.setVisibility(want);
+        try {
+            HookReport.report(ctx, sPkg, "vis_state",
+                    (visible ? "V" : "G") + " interactive=" + screenOn
+                            + " keyguard=" + keyguard
+                            + " off=" + !screenOn
+                            + " plugin=" + plugin + " aodStarted=" + started
+                            + " doze=" + state);
+        } catch (Throwable ignored) {
+        }
+        writeAodStateFile(ctx, "vis_state:" + (visible ? "V" : "G"));
     }
 
     /**
@@ -841,27 +1361,31 @@ public final class AodProbeHook {
             IntentFilter screenFilter = new IntentFilter();
             screenFilter.addAction(Intent.ACTION_SCREEN_ON);
             screenFilter.addAction(Intent.ACTION_SCREEN_OFF);
+            screenFilter.addAction(Intent.ACTION_USER_PRESENT);
             final int gen = myGen();
             ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent intent) {
                     if (gen != myGen()) return;
-                    boolean off = Intent.ACTION_SCREEN_OFF.equals(intent.getAction());
+                    String action = intent.getAction();
+                    boolean off = Intent.ACTION_SCREEN_OFF.equals(action);
                     boolean changed = !sScreenStateKnown || off != sScreenOff;
                     sScreenOff = off;
                     sScreenStateKnown = true;
+                    sScreenStateAt = SystemClock.elapsedRealtime();
                     try {
                         System.setProperty(screenKey(), off ? "1" : "0");
                     } catch (Throwable ignored) {
                     }
                     if (changed) {
                         HookReport.report(c, sPkg, "screen_state",
-                                intent.getAction() + " screenOff=" + sScreenOff);
+                                action + " screenOff=" + sScreenOff);
                     }
                     for (WeakReference<View> ref : LAYERS) {
                         applyVisibility(ref.get());
                     }
-                    if (sScreenOff) {
+                    writeAodStateFile(c, "screen:" + action + " off=" + sScreenOff);
+                    if (sScreenOff && !isPluginMode()) {
                         new Handler(Looper.getMainLooper()).postDelayed(
                                 () -> scanExistingRootsQuiet(c), 900L);
                     }
@@ -889,6 +1413,7 @@ public final class AodProbeHook {
                         }
                         LAYERS.clear();
                         AOD_WINDOWS.clear();
+                        sLastCreateAt = 0L;
                         HookReport.log(sModule, "hide_all", "layers cleared");
                         HookReport.report(c.getApplicationContext(), sPkg, "hide_all", "layers cleared");
                         return;
@@ -897,8 +1422,10 @@ public final class AodProbeHook {
                     // App 主动下发配置时允许重建一次层，保证新代码/新参数立刻生效；
                     // 其余路径（扫描、窗口回调）永不重建，避免动画被打断
                     // 只同步参数，不重建：重建会让动画回到满天星第一帧（看起来就是"卡住"）
-                    new Handler(Looper.getMainLooper()).postDelayed(
-                            () -> scanExistingRootsQuiet(c), 50L);
+                    if (!isPluginMode()) {
+                        new Handler(Looper.getMainLooper()).postDelayed(
+                                () -> scanExistingRootsQuiet(c), 50L);
+                    }
                     boolean wantBurst = intent.getExtras() != null
                             && intent.getExtras().getBoolean(ProbeConfig.KEY_BURST, false);
                     // 统一走 applyConfigToLayers：类型不符原地换层，显隐跟随屏幕状态
