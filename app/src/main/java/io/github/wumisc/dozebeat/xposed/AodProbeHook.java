@@ -1326,7 +1326,11 @@ public final class AodProbeHook {
         // 官方状态机：只有 DOZE_AOD 是真息屏显示；DOZE_PULSING（通知脉冲）/
         // DOZE_AOD_PAUSED / DOZE_AOD_PAUSING / FINISH 全部隐藏。
         // 若状态机 hook 未命中（state 为空），退回只依赖 onDreamingStarted/Stopped。
-        boolean stateOk = !plugin || state.isEmpty() || "DOZE_AOD".equals(state);
+        // 实测 HyperOS 4：DozeMachine 重建后会立刻把状态置为 INITIALIZED 并保持到 AOD 结束，
+        // 同样属于官方 AOD 激活期，不能只认 DOZE_AOD，否则层永远是 GONE（0x0 不布局）。
+        // 仅通知脉冲/暂停/结束状态隐藏。
+        boolean stateOk = !plugin || state.isEmpty()
+                || "DOZE_AOD".equals(state) || "INITIALIZED".equals(state);
         // 1 是 1、2 是 2：必须同时满足官方 AOD 已开始 + 屏幕熄灭 + 非锁屏亮屏态
         boolean visible = ProbeConfig.enabled() && aod && !screenOn && !keyguard
                 && (!plugin || (started && stateOk));

@@ -71,6 +71,8 @@ data class EffectSettings(
                 .putInt(KEY_DENSITY, s.density)
                 .putBoolean(KEY_ENABLED, s.enabled)
                 .putBoolean(KEY_AOD_BURST, s.aodBurst)
+                .putBoolean(KEY_ENABLED, s.enabled)
+                .putBoolean(KEY_LYRIC, s.lyricEnabled)
                 .apply()
         }
     }

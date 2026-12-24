@@ -442,7 +442,7 @@ private fun EffectPage(
 ) {
     PageColumn {
         Text("息屏粒子文字", fontSize = 22.sp, color = Color.White)
-        Text("输一行字 → 离屏采样 → 粒子聚合成字 → 呼吸 → 散开，支持中文", fontSize = 13.sp, color = Color(0xFF9E9E9E))
+        Text("输一行字 → 离屏采样 → 粒子聚合成字 → 呼吸保持；播放音乐时自动逐句粒子变形显示歌词", fontSize = 13.sp, color = Color(0xFF9E9E9E))
 
         Box(
             modifier = Modifier
