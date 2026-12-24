@@ -951,6 +951,28 @@ public final class AodProbeHook {
         return v.getContext();
     }
 
+    /**
+     * 层级：
+     *  - 官方 AodView 容器：它自己的内容/背景子 View 是不透明的，垫在下面（负 Z）会被整个盖住
+     *    （0.0.33 日志里层 vis=V 1280x2772 shown=true 但肉眼什么都看不到就是这个原因）。
+     *    官方容器只承载 AOD，直接把特效置顶（translationZ=1 + bringToFront），透明区域仍能看到系统内容。
+     *  - 旧的 NotificationShadeWindowView 兜底路径继续用负 Z，避免改变子 View 索引影响状态栏/通知。
+     */
+    private static void configureZOrder(View layer, ViewGroup root, String source) {
+        try {
+            if (source != null && source.startsWith("official_aod")) {
+                layer.setTranslationZ(1f);
+                try {
+                    layer.bringToFront();
+                } catch (Throwable ignored) {
+                }
+            } else {
+                layer.setTranslationZ(-1f);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static synchronized void attach(View rootView, String source) {
         if (fuseBlown || !ProbeConfig.enabled() || !(rootView instanceof ViewGroup)) return;
         // 官方 AOD 插件已接管时，只允许挂到它给的官方 AOD 容器/兜底根，
@@ -1019,6 +1041,7 @@ public final class AodProbeHook {
                 existing.getLayoutParams().height = Math.max(1, ProbeConfig.thicknessDp());
             }
             AOD_WINDOWS.put(existing, Boolean.TRUE);
+            configureZOrder(existing, root, source);
             applyVisibility(existing);
             existing.requestLayout();
             existing.invalidate();
@@ -1063,13 +1086,8 @@ public final class AodProbeHook {
         }
         AOD_WINDOWS.put(layer, Boolean.TRUE);
         layer.setVisibility(View.GONE);
-        // 追加到末尾再设负 Z：特效垫在系统内容下面，同时不改变 NotificationShadeWindowView
-        // 原有子 View 的索引（插到 0 会让状态栏/通知代码的 getChildAt 假设错位，通知一来就出怪现象）
         root.addView(layer, lp);
-        try {
-            layer.setTranslationZ(-1f);
-        } catch (Throwable ignored) {
-        }
+        configureZOrder(layer, root, source);
         applyVisibility(layer);
         LAYERS.add(new WeakReference<>(layer));
         startVisibilityWatch();
