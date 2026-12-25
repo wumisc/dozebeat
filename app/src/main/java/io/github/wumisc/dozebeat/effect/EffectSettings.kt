@@ -24,6 +24,8 @@ data class EffectSettings(
     val imageData: String = "",
     /** 图片宽高比（宽/高），用于按原比例居中排版 */
     val imageAspect: Float = 1f,
+    /** 经典粒子特效：非空时优先显示 3D 玫瑰/爱心/银河/烟花/星球 */
+    val preset: String = "",
 ) {
     fun toBundle(): Bundle = Bundle().apply {
         putString(KEY_MODE, mode)
@@ -36,6 +38,7 @@ data class EffectSettings(
         putBoolean(KEY_LYRIC, lyricEnabled)
         putString(KEY_IMAGE_DATA, imageData)
         putFloat(KEY_IMAGE_ASPECT, imageAspect)
+        putString(KEY_PRESET, preset)
     }
 
     companion object {
@@ -53,6 +56,7 @@ data class EffectSettings(
         const val KEY_LYRIC = "lyric"
         const val KEY_IMAGE_DATA = "imageData"
         const val KEY_IMAGE_ASPECT = "imageAspect"
+        const val KEY_PRESET = "preset"
 
         private const val PREF = "effect"
 
@@ -69,6 +73,7 @@ data class EffectSettings(
                 lyricEnabled = p.getBoolean(KEY_LYRIC, true),
                 imageData = p.getString(KEY_IMAGE_DATA, "") ?: "",
                 imageAspect = p.getFloat(KEY_IMAGE_ASPECT, 1f),
+                preset = p.getString(KEY_PRESET, "") ?: "",
             )
         }
 
@@ -85,6 +90,7 @@ data class EffectSettings(
                 .putBoolean(KEY_LYRIC, s.lyricEnabled)
                 .putString(KEY_IMAGE_DATA, s.imageData)
                 .putFloat(KEY_IMAGE_ASPECT, s.imageAspect)
+                .putString(KEY_PRESET, s.preset)
                 .apply()
         }
     }

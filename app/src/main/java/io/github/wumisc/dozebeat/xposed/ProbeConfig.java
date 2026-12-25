@@ -25,6 +25,7 @@ public final class ProbeConfig {
     public static final String KEY_AOD_BURST = "aodBurst";
     public static final String KEY_IMAGE_DATA = "imageData";
     public static final String KEY_IMAGE_ASPECT = "imageAspect";
+    public static final String KEY_PRESET = "preset";
     public static final String KEY_PUSH_LYRIC = "pushLyric";
 
     private static volatile int sColor = 0xFFFF3040;
@@ -38,6 +39,7 @@ public final class ProbeConfig {
     private static volatile boolean sAodBurst = false;
     private static volatile String sImageData = "";
     private static volatile float sImageAspect = 1f;
+    private static volatile String sPreset = "";
 
     private ProbeConfig() { }
 
@@ -75,6 +77,7 @@ public final class ProbeConfig {
             if ((v = System.getProperty(pk(KEY_IMAGE_ASPECT))) != null && !v.isEmpty()) {
                 try { sImageAspect = Float.parseFloat(v); } catch (Throwable ignored) { }
             }
+            if ((v = System.getProperty(pk(KEY_PRESET))) != null) sPreset = v;
         } catch (Throwable ignored) {
         }
     }
@@ -103,6 +106,8 @@ public final class ProbeConfig {
 
     public static float imageAspect() { return sImageAspect; }
 
+    public static String preset() { return sPreset; }
+
     /** App 的通知使用权服务推来的当前歌词句：ts\u0001cur\u0001next\u0001title（同进程跨 classloader 用系统属性） */
     public static void setPushedLyric(String cur, String next, String title) {
         String v = android.os.SystemClock.elapsedRealtime()
@@ -122,7 +127,7 @@ public final class ProbeConfig {
     public static io.github.wumisc.dozebeat.effect.EffectSettings toSettings() {
         return new io.github.wumisc.dozebeat.effect.EffectSettings(
                 sMode, sText, sSignature, sColor, sDensity, sEnabled, sAodBurst,
-                sLyric, sImageData, sImageAspect);
+                sLyric, sImageData, sImageAspect, sPreset);
     }
 
     private static void persistAll() {
@@ -136,6 +141,7 @@ public final class ProbeConfig {
         save(KEY_AOD_BURST, sAodBurst ? "1" : "0");
         save(KEY_IMAGE_DATA, sImageData);
         save(KEY_IMAGE_ASPECT, String.valueOf(sImageAspect));
+        save(KEY_PRESET, sPreset);
     }
 
     /** 从热重载 extras 应用配置；null / 缺字段时保持原值 */
@@ -173,6 +179,10 @@ public final class ProbeConfig {
             }
             if (extras.containsKey(KEY_IMAGE_ASPECT)) {
                 sImageAspect = extras.getFloat(KEY_IMAGE_ASPECT, sImageAspect);
+            }
+            if (extras.containsKey(KEY_PRESET)) {
+                String pr = extras.getString(KEY_PRESET, sPreset);
+                sPreset = pr == null ? "" : pr;
             }
             if (extras.getBoolean(KEY_BURST, false)) {
                 sBurstSeq = System.currentTimeMillis();

@@ -12,8 +12,8 @@ android {
         applicationId "io.github.wumisc.dozebeat"
         minSdk 26
         targetSdk 36
-        versionCode 37
-        versionName "0.0.37-m2"
+        versionCode 38
+        versionName "0.0.38-m2"
         vectorDrawables { useSupportLibrary true }
         resourceConfigurations += ["zh", "en"]
     }

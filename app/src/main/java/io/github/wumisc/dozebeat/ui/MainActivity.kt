@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -60,6 +61,7 @@ import io.github.wumisc.dozebeat.core.ProbeReport
 import io.github.wumisc.dozebeat.effect.AodEffectView
 import io.github.wumisc.dozebeat.effect.EffectSnapshot
 import io.github.wumisc.dozebeat.effect.ImageParticleSampler
+import io.github.wumisc.dozebeat.effect.ShapePresets
 import io.github.wumisc.dozebeat.effect.EffectSettings
 import io.github.wumisc.dozebeat.probe.ProbeRunner
 import io.github.wumisc.dozebeat.rootbridge.RootBridge
@@ -465,7 +467,7 @@ private fun EffectPage(
                 val res = withContext(Dispatchers.IO) { ImageParticleSampler.sample(context, uri) }
                 imageBusy = false
                 if (res != null && res.count > 0) {
-                    onChange(base.copy(imageData = res.data, imageAspect = res.aspect))
+                    onChange(base.copy(preset = "", imageData = res.data, imageAspect = res.aspect))
                     Toast.makeText(context, "已生成 ${res.count} 个粒子", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(context, "图片解析失败", Toast.LENGTH_SHORT).show()
@@ -485,17 +487,33 @@ private fun EffectPage(
             ) {
                 Text(if (imageBusy) "正在解析图片…" else if (settings.imageData.isNotBlank()) "更换图片粒子" else "选择图片生成粒子")
             }
-            if (settings.imageData.isNotBlank()) {
-                OutlinedButton(onClick = { onChange(settings.copy(imageData = "", imageAspect = 1f)) }) {
+            if (settings.preset.isNotBlank() || settings.imageData.isNotBlank()) {
+                OutlinedButton(onClick = { onChange(settings.copy(preset = "", imageData = "", imageAspect = 1f)) }) {
                     Text("用文字")
                 }
             }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ShapePresets.keys.forEach { key ->
+                OutlinedButton(
+                    onClick = { onChange(settings.copy(preset = if (settings.preset == key) "" else key)) },
+                ) {
+                    Text(
+                        (if (settings.preset == key) "• " else "") + ShapePresets.label(key),
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
         Text(
-            if (settings.imageData.isNotBlank())
-                "当前：图片粒子模式（按图片轮廓逐点采样，优先于文字与歌词）"
-            else
-                "输一行字 → 离屏采样 → 粒子聚合成字 → 呼吸保持；播放音乐时自动逐句粒子变形显示歌词",
+            when {
+                settings.preset.isNotBlank() -> "当前：经典粒子特效「${ShapePresets.label(settings.preset)}」（3D 旋转/脉动，优先于图片/文字/歌词）"
+                settings.imageData.isNotBlank() -> "当前：图片粒子模式（按图片轮廓逐点采样，优先于文字与歌词）"
+                else -> "输一行字 → 离屏采样 → 粒子聚合成字 → 呼吸保持；播放音乐时自动逐句粒子变形显示歌词"
+            },
             fontSize = 13.sp,
             color = Color(0xFF9E9E9E),
         )
