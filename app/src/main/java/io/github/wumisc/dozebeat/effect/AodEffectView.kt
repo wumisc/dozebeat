@@ -32,7 +32,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 34
+        const val BUILD_TAG = 35
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -129,6 +129,7 @@ class AodEffectView @JvmOverloads constructor(
     private var fadeStartAt = 0L
     private var lastMorphAt = 0L
     private var pendingRestart = false
+    private var snapshotMode = false
     private var running = false
     private var burnOffsetY = 0f
     private var lastBurnShift = 0L
@@ -199,6 +200,38 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     fun buildTag(): Int = BUILD_TAG
+
+    /**
+     * 离屏渲染一张"已聚合完成"的 AOD 效果图（1280x2772，黑底），
+     * 不依赖 SystemUI/息屏，用于 App 内生成分享图。
+     */
+    fun renderSettledBitmap(targetW: Int, targetH: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawColor(Color.BLACK)
+        snapshotMode = true
+        try {
+            measure(
+                MeasureSpec.makeMeasureSpec(targetW, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(targetH, MeasureSpec.EXACTLY),
+            )
+            layout(0, 0, targetW, targetH)
+            // 第一遍会按入场(满天星)建好粒子；第二遍跳到聚字完成后的保持阶段
+            draw(c)
+            val now = SystemClock.elapsedRealtime()
+            animStart = now - STAR_MS - MORPH_MS - 6000L
+            lyricMorphStart = 0L
+            lastMorphAt = animStart
+            fading.clear()
+            c.drawColor(Color.BLACK)
+            draw(c)
+        } finally {
+            snapshotMode = false
+            running = false
+            removeCallbacks(ticker)
+        }
+        return bmp
+    }
 
     fun apply(settings: EffectSettings) {
         val modeChanged = mode != settings.mode
@@ -335,20 +368,22 @@ class AodEffectView @JvmOverloads constructor(
             frameWindowStart = nowStats
         }
 
-        val dirty = dirtyRect()
-        if (dirty == null) {
-            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-        } else {
-            canvas.save()
-            canvas.clipRect(dirty)
-            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-            canvas.restore()
+        if (!snapshotMode) {
+            val dirty = dirtyRect()
+            if (dirty == null) {
+                canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+            } else {
+                canvas.save()
+                canvas.clipRect(dirty)
+                canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+                canvas.restore()
+            }
         }
 
         if (width <= 0 || height <= 0) return
 
         // 歌词：每秒最多查一次媒体元数据；换句时只做粒子目标重定向
-        if (lyricEnabled) syncLyric()
+        if (!snapshotMode && lyricEnabled) syncLyric()
 
         if (pendingRestart) {
             pendingRestart = false

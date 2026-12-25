@@ -55,6 +55,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import io.github.wumisc.dozebeat.core.ProbeReport
 import io.github.wumisc.dozebeat.effect.AodEffectView
+import io.github.wumisc.dozebeat.effect.EffectSnapshot
 import io.github.wumisc.dozebeat.effect.EffectSettings
 import io.github.wumisc.dozebeat.probe.ProbeRunner
 import io.github.wumisc.dozebeat.rootbridge.RootBridge
@@ -440,6 +441,9 @@ private fun EffectPage(
     onApply: () -> Unit,
     onBurst: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var snapshotBusy by remember { mutableStateOf(false) }
     PageColumn {
         Text("息屏粒子文字", fontSize = 22.sp, color = Color.White)
         Text("输一行字 → 离屏采样 → 粒子聚合成字 → 呼吸保持；播放音乐时自动逐句粒子变形显示歌词", fontSize = 13.sp, color = Color(0xFF9E9E9E))
@@ -538,6 +542,53 @@ private fun EffectPage(
             OutlinedButton(onClick = onBurst) {
                 Text("高潮")
             }
+        }
+
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !snapshotBusy,
+            onClick = {
+                if (snapshotBusy) return@OutlinedButton
+                snapshotBusy = true
+                val snapshotSettings = settings
+                scope.launch {
+                    var file: File? = null
+                    var saved = false
+                    try {
+                        val bmp = EffectSnapshot.render(context, snapshotSettings)
+                        withContext(Dispatchers.IO) {
+                            saved = EffectSnapshot.saveToGallery(context, bmp) != null
+                            file = EffectSnapshot.saveShareFile(context, bmp)
+                        }
+                        bmp.recycle()
+                    } catch (_: Throwable) {
+                    }
+                    snapshotBusy = false
+                    val out = file
+                    if (out != null) {
+                        Toast.makeText(
+                            context,
+                            if (saved) "已保存到相册 Pictures/DozeBeat，可继续分享" else "效果图已生成，可分享",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        try {
+                            val uri = FileProvider.getUriForFile(
+                                context, "io.github.wumisc.dozebeat.files", out)
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "image/png"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(send, "分享息屏效果图"))
+                        } catch (_: Throwable) {
+                        }
+                    } else {
+                        Toast.makeText(context, "生成效果图失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+        ) {
+            Text(if (snapshotBusy) "正在生成效果图…" else "生成息屏效果图 / 分享")
         }
 
         Text(
