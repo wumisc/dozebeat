@@ -5,20 +5,18 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Bundle
+import android.os.Process
 import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /**
- * 歌词源：从系统媒体会话里读歌词，不依赖任何第三方 App 的内部接口。
- *
- * 读取优先级（都读 MediaMetadata，越靠前越优先）：
- *  1. lyricInfo —— LyricInfo 写入的标准化字段（JSON 或 LRC 文本都兼容）；
- *  2. lyric —— MIUI / 部分播放器写入的 LRC；
- *  3. 数值键 1000 —— 小米历史字段（MediaMetadataRetriever.METADATA_KEY_LYRIC）。
- *
- * 拿到歌词后按 LRC 时间轴切片，用播放进度（position + 已流逝时间 × 速率）定位当前句，
- * 这样 AOD 里显示的永远是"正在唱的那一句"，而不是静态整段。
+ * 歌词源：
+ *  1. 优先读 App 侧通知使用权服务（LyricAccessService）广播过来的当前句（可联网补全歌词）；
+ *  2. 其次在宿主进程内直接读系统媒体会话 MediaMetadata：扫描所有字符串字段 + extras，
+ *     兼容 LyricInfo / LRC 文本 / 小米 1000 / 各类 JSON 包装。
  */
 class LyricSource(private val context: Context) {
 
@@ -28,64 +26,174 @@ class LyricSource(private val context: Context) {
         val title: String,
     )
 
-    private data class Line(val atMs: Long, val text: String)
+    data class Line(val atMs: Long, val text: String)
 
     private var lines: List<Line> = emptyList()
     private var trackKey = ""
     private var lastPollAt = 0L
     private var cached: Snapshot? = null
 
-    /** 每秒最多查一次，避免在 onDraw 里反复 binder 调用 */
+    @Volatile var lastDiag: String = ""
+        private set
+
+    /** 宿主进程心跳节流：每秒最多读一次 */
     fun snapshot(): Snapshot? {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastPollAt < 1000L) return cached
+        if (now - lastPollAt < 500L) return cached
         lastPollAt = now
         cached = runCatching { read() }.getOrNull()
         return cached
     }
 
+    /** App 的通知使用权服务拿到 MediaController 后调用 */
+    fun snapshotFrom(controller: MediaController): Snapshot? {
+        return runCatching { readController(controller) }.getOrNull()
+    }
+
+    /** 用外部拿到的整段歌词（例如 App 联网匹配结果）+ 当前播放进度定位当前句 */
+    fun snapshotFromRaw(raw: String, title: String, posMs: Long): Snapshot? {
+        val parsed = ensureLines(title + "|" + raw.length, raw)
+        if (parsed.isEmpty()) return null
+        return locate(parsed, posMs, title)
+    }
+
+    fun positionOf(c: MediaController): Long = positionMs(c)
+
     private fun read(): Snapshot? {
-        val sessions = runCatching {
-            (context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager)
-                .getActiveSessions(null)
-        }.getOrNull().orEmpty()
-        if (sessions.isEmpty()) return null
+        readPushed()?.let { return it }
+        val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+        if (mgr == null) {
+            lastDiag = "no MediaSessionManager"
+            return null
+        }
+        val sessions = runCatching { mgr.getActiveSessions(null) }.getOrElse {
+            lastDiag = "getActiveSessions:" + it.javaClass.simpleName + ":" + it.message
+            return null
+        }
+        if (sessions.isEmpty()) {
+            lastDiag = "sessions=0"
+            return null
+        }
+        val playing = sessions.filter { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+        val controller = playing.firstOrNull() ?: run {
+            lastDiag = "sessions=" + sessions.size + " playing=0"
+            return null
+        }
+        return readController(controller)
+    }
 
-        val controller = sessions.firstOrNull { c ->
-            val st = c.playbackState
-            st != null && st.state == PlaybackState.STATE_PLAYING
-        } ?: return null
+    /** 读取 App 服务通过系统属性推送的当前句（同进程内跨 classloader 共享） */
+    private fun readPushed(): Snapshot? {
+        val prop = runCatching {
+            System.getProperty("dozebeat.cfg." + Process.myPid() + ".pushLyric")
+        }.getOrNull() ?: return null
+        val parts = prop.split('\u0001')
+        if (parts.size < 4) return null
+        val ts = parts[0].toLongOrNull() ?: return null
+        val age = SystemClock.elapsedRealtime() - ts
+        if (age < 0 || age > 6000L) return null
+        val cur = parts[1]
+        val next = parts[2]
+        val title = parts[3]
+        if (cur.isBlank()) {
+            lastDiag = "pushed_empty title=" + title
+            return null
+        }
+        lastDiag = "pushed title=" + title + " cur=" + cur
+        return Snapshot(cur, next, title)
+    }
 
-        val meta = controller.metadata ?: return null
+    private fun readController(controller: MediaController): Snapshot? {
+        val st = controller.playbackState
+        if (st != null && st.state != PlaybackState.STATE_PLAYING) return null
+        val meta = controller.metadata
+        if (meta == null) {
+            lastDiag = "no metadata"
+            return null
+        }
         val title = meta.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
-        val raw = lyricOf(meta) ?: return null
-        if (raw.isBlank()) return null
+        val raw = lyricOf(meta)
+        if (raw.isNullOrBlank()) {
+            val keys = runCatching { meta.keySet().joinToString(",") }.getOrNull() ?: ""
+            lastDiag = "no lyric title=" + title + " keys=" + keys.take(160)
+            return null
+        }
+        val parsed = ensureLines(title + "|" + raw.length, raw)
+        if (parsed.isEmpty()) {
+            lastDiag = "parse_empty title=" + title + " rawLen=" + raw.length
+            return null
+        }
+        val snap = locate(parsed, positionMs(controller), title)
+        lastDiag = "ok title=" + title + " lines=" + parsed.size + " cur=" + (snap?.current ?: "")
+        return snap
+    }
 
-        val key = title + "|" + raw.length
+    private fun ensureLines(key: String, raw: String): List<Line> {
         if (key != trackKey) {
             trackKey = key
             lines = parse(raw)
         }
-        if (lines.isEmpty()) return null
+        return lines
+    }
 
-        val posMs = positionMs(controller)
+    private fun locate(lines: List<Line>, posMs: Long, title: String): Snapshot? {
+        if (lines.isEmpty()) return null
         var idx = 0
         for (i in lines.indices) {
             if (lines[i].atMs <= posMs) idx = i else break
         }
-        val cur = lines[idx].text
-        val next = lines.getOrNull(idx + 1)?.text ?: ""
+        val cur = lines[idx].text.trim()
+        val next = lines.getOrNull(idx + 1)?.text?.trim() ?: ""
         if (cur.isBlank()) return null
         return Snapshot(cur, next, title)
     }
 
     private fun lyricOf(meta: MediaMetadata): String? {
-        for (key in listOf("lyricInfo", "lyric", "android.media.metadata.LYRIC")) {
+        val preferred = listOf(
+            "lyricInfo", "lyric", "android.media.metadata.LYRIC", "1000",
+            "lrc", "lyrics", "lyricText", "songLyric",
+        )
+        for (key in preferred) {
             val v = runCatching { meta.getString(key) }.getOrNull()
-            if (!v.isNullOrBlank()) return v
+            if (looksLikeLyric(v)) return v
         }
-        // 小米历史字段：1000
-        return runCatching { meta.getString("1000") }.getOrNull()
+        val keys = runCatching { meta.keySet() }.getOrNull().orEmpty()
+        for (key in keys) {
+            if (key in preferred) continue
+            val v = runCatching { meta.getString(key) }.getOrNull()
+            if (looksLikeLyric(v)) return v
+        }
+        val extras: Bundle? = try { meta.description?.extras } catch (_: Throwable) { null }
+        findLyricInBundle(extras, 0)?.let { return it }
+        return null
+    }
+
+    private fun looksLikeLyric(s: String?): Boolean {
+        if (s.isNullOrBlank()) return false
+        val t = s.trim()
+        if (t.length < 8) return false
+        if (t.startsWith("{")) {
+            return t.contains("\"lyric") || t.contains("\"lrc") || t.contains("\"lines\"") || t.contains("\"text\"")
+        }
+        if (t.startsWith("[")) {
+            if (Regex("""\[\d{1,2}:\d{1,2}""").containsMatchIn(t)) return true
+        }
+        return false
+    }
+
+    private fun findLyricInBundle(b: Bundle?, depth: Int): String? {
+        if (b == null || depth > 3) return null
+        for (key in runCatching { b.keySet() }.getOrNull().orEmpty()) {
+            val v = runCatching { b.get(key) }.getOrNull() ?: continue
+            when (v) {
+                is String -> if (looksLikeLyric(v)) return v
+                is CharSequence -> if (looksLikeLyric(v.toString())) return v.toString()
+                is Bundle -> findLyricInBundle(v, depth + 1)?.let { return it }
+                is Array<*> -> v.firstOrNull { it is String && looksLikeLyric(it) }?.let { return it.toString() }
+                is ArrayList<*> -> v.firstOrNull { it is String && looksLikeLyric(it) }?.let { return it.toString() }
+            }
+        }
+        return null
     }
 
     private fun positionMs(c: MediaController): Long {
@@ -96,35 +204,62 @@ class LyricSource(private val context: Context) {
         return base + (elapsed * (st.playbackSpeed.takeIf { it > 0f } ?: 1f)).toLong()
     }
 
-    /** 兼容三种输入：标准 LRC、{lines:[{time,text}]} JSON、以及 {"lrc":"..."} 包装 */
+    /** 兼容 LRC、{lines:[{time,text}]} JSON、嵌套 JSON、{"lrc":"..."} 包装 */
     private fun parse(raw: String): List<Line> {
-        val trimmed = raw.trim()
-        if (trimmed.startsWith("{")) {
-            parseJson(trimmed)?.let { if (it.isNotEmpty()) return it }
+        val trimmed = raw.trim().removePrefix("\uFEFF")
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            val fromJson = runCatching { parseJsonValue(JSONTokener(trimmed).nextValue(), 0) }.getOrNull()
+            if (!fromJson.isNullOrEmpty()) return fromJson
         }
         return parseLrc(raw)
     }
 
-    private fun parseJson(json: String): List<Line>? = runCatching {
-        val obj = JSONObject(json)
-        for (key in listOf("lrc", "lyric", "text")) {
-            val s = obj.optString(key, "")
-            if (s.isNotBlank()) return parseLrc(s)
+    private fun parseJsonValue(v: Any?, depth: Int): List<Line>? {
+        if (v == null || depth > 6) return null
+        when (v) {
+            is String -> return parseLrc(v).takeIf { it.isNotEmpty() }
+            is JSONObject -> {
+                // 优先解析结构化 lines 数组
+                val arr = v.optJSONArray("lines")
+                if (arr != null) {
+                    val out = ArrayList<Line>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        var t = o.optLong("time", o.optLong("startTime", o.optLong("start", -1L)))
+                        if (t in 0..7200) t *= 1000L // 秒 → 毫秒
+                        val text = o.optString("text", o.optString("content", o.optString("line", "")))
+                        if (t >= 0 && text.isNotBlank()) out.add(Line(t, text))
+                    }
+                    if (out.isNotEmpty()) {
+                        out.sortBy { it.atMs }
+                        return out
+                    }
+                }
+                for (key in listOf("lrc", "lyric", "lyricInfo", "text", "rawLyric")) {
+                    parseJsonValue(v.opt(key), depth + 1)?.let { if (it.isNotEmpty()) return it }
+                }
+                val it = v.keys()
+                while (it.hasNext()) {
+                    val key = it.next()
+                    parseJsonValue(v.opt(key), depth + 1)?.let { if (it.isNotEmpty()) return it }
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until v.length()) {
+                    parseJsonValue(v.opt(i), depth + 1)?.let { if (it.isNotEmpty()) return it }
+                }
+            }
         }
-        val arr = obj.optJSONArray("lines") ?: return null
-        val out = ArrayList<Line>(arr.length())
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val t = o.optLong("time", o.optLong("startTime", -1L))
-            val text = o.optString("text", o.optString("content", ""))
-            if (text.isNotBlank()) out.add(Line(t, text))
-        }
-        out.sortedBy { it.atMs }
-    }.getOrNull()
+        return null
+    }
 
     private fun parseLrc(lrc: String): List<Line> {
         val out = ArrayList<Line>(256)
         val re = Regex("""\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
+        var offset = 0L
+        Regex("""\[offset:\s*([+-]?\d+)]""").find(lrc)?.let {
+            offset = it.groupValues[1].toLongOrNull() ?: 0L
+        }
         lrc.lineSequence().forEach { line ->
             val times = re.findAll(line).toList()
             if (times.isEmpty()) return@forEach
@@ -134,13 +269,24 @@ class LyricSource(private val context: Context) {
                 val mm = m.groupValues[1].toLongOrNull() ?: 0
                 val ss = m.groupValues[2].toLongOrNull() ?: 0
                 val fracRaw = m.groupValues[3]
-                val ms = if (fracRaw.isEmpty()) 0L else {
-                    val v = fracRaw.toLong()
-                    if (fracRaw.length == 3) v else v * 10
+                val ms = when (fracRaw.length) {
+                    0 -> 0L
+                    1 -> fracRaw.toLong() * 100L
+                    2 -> fracRaw.toLong() * 10L
+                    else -> fracRaw.take(3).toLong()
                 }
-                out.add(Line(mm * 60_000 + ss * 1000 + ms, text))
+                out.add(Line((mm * 60_000 + ss * 1000 + ms - offset).coerceAtLeast(0L), text))
             }
         }
-        return out.sortedBy { it.atMs }
+        out.sortBy { it.atMs }
+        // 同时间戳（例如原文+翻译）只保留第一条，避免当前句在原文/翻译间抖动
+        val dedup = ArrayList<Line>(out.size)
+        var lastAt = -1L
+        for (l in out) {
+            if (l.atMs == lastAt) continue
+            dedup.add(l)
+            lastAt = l.atMs
+        }
+        return dedup
     }
 }

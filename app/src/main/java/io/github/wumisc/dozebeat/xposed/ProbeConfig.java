@@ -23,6 +23,9 @@ public final class ProbeConfig {
     public static final String KEY_DENSITY = "density";
     public static final String KEY_BURST = "burst";
     public static final String KEY_AOD_BURST = "aodBurst";
+    public static final String KEY_IMAGE_DATA = "imageData";
+    public static final String KEY_IMAGE_ASPECT = "imageAspect";
+    public static final String KEY_PUSH_LYRIC = "pushLyric";
 
     private static volatile int sColor = 0xFFFF3040;
     private static volatile boolean sEnabled = true;
@@ -33,6 +36,8 @@ public final class ProbeConfig {
     private static volatile int sDensity = 600;
     private static volatile long sBurstSeq = 0L;
     private static volatile boolean sAodBurst = false;
+    private static volatile String sImageData = "";
+    private static volatile float sImageAspect = 1f;
 
     private ProbeConfig() { }
 
@@ -66,6 +71,10 @@ public final class ProbeConfig {
             if ((v = System.getProperty(pk(KEY_ENABLED))) != null && !v.isEmpty()) sEnabled = "1".equals(v);
             if ((v = System.getProperty(pk("lyric"))) != null && !v.isEmpty()) sLyric = "1".equals(v);
             if ((v = System.getProperty(pk(KEY_AOD_BURST))) != null && !v.isEmpty()) sAodBurst = "1".equals(v);
+            if ((v = System.getProperty(pk(KEY_IMAGE_DATA))) != null) sImageData = v;
+            if ((v = System.getProperty(pk(KEY_IMAGE_ASPECT))) != null && !v.isEmpty()) {
+                try { sImageAspect = Float.parseFloat(v); } catch (Throwable ignored) { }
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -90,11 +99,30 @@ public final class ProbeConfig {
 
     public static boolean aodBurst() { return sAodBurst; }
 
+    public static String imageData() { return sImageData; }
+
+    public static float imageAspect() { return sImageAspect; }
+
+    /** App 的通知使用权服务推来的当前歌词句：ts\u0001cur\u0001next\u0001title（同进程跨 classloader 用系统属性） */
+    public static void setPushedLyric(String cur, String next, String title) {
+        String v = android.os.SystemClock.elapsedRealtime()
+                + "\u0001" + cleanLyric(cur)
+                + "\u0001" + cleanLyric(next)
+                + "\u0001" + cleanLyric(title);
+        try { System.setProperty(pk(KEY_PUSH_LYRIC), v); } catch (Throwable ignored) { }
+    }
+
+    private static String cleanLyric(String s) {
+        if (s == null) return "";
+        String c = s.replace('\n', ' ').replace('\r', ' ').replace('\u0001', ' ').trim();
+        return c.length() > 80 ? c.substring(0, 80) : c;
+    }
+
     /** 打包成 App 侧同款 EffectSettings，供粒子层直接消费 */
     public static io.github.wumisc.dozebeat.effect.EffectSettings toSettings() {
         return new io.github.wumisc.dozebeat.effect.EffectSettings(
                 sMode, sText, sSignature, sColor, sDensity, sEnabled, sAodBurst,
-                sLyric);
+                sLyric, sImageData, sImageAspect);
     }
 
     private static void persistAll() {
@@ -106,6 +134,8 @@ public final class ProbeConfig {
         save(KEY_ENABLED, sEnabled ? "1" : "0");
         save("lyric", sLyric ? "1" : "0");
         save(KEY_AOD_BURST, sAodBurst ? "1" : "0");
+        save(KEY_IMAGE_DATA, sImageData);
+        save(KEY_IMAGE_ASPECT, String.valueOf(sImageAspect));
     }
 
     /** 从热重载 extras 应用配置；null / 缺字段时保持原值 */
@@ -136,6 +166,13 @@ public final class ProbeConfig {
             }
             if (extras.containsKey(KEY_AOD_BURST)) {
                 sAodBurst = extras.getBoolean(KEY_AOD_BURST, sAodBurst);
+            }
+            if (extras.containsKey(KEY_IMAGE_DATA)) {
+                String d = extras.getString(KEY_IMAGE_DATA, sImageData);
+                sImageData = d == null ? "" : d;
+            }
+            if (extras.containsKey(KEY_IMAGE_ASPECT)) {
+                sImageAspect = extras.getFloat(KEY_IMAGE_ASPECT, sImageAspect);
             }
             if (extras.getBoolean(KEY_BURST, false)) {
                 sBurstSeq = System.currentTimeMillis();

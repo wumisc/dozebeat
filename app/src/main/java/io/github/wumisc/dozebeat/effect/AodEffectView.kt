@@ -32,7 +32,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 35
+        const val BUILD_TAG = 36
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -123,6 +123,10 @@ class AodEffectView @JvmOverloads constructor(
     private var lyricActive = false
     private var lyricLine = ""
     private var lyricNext = ""
+    private var lastLyricDiagAt = 0L
+    private var imageData = ""
+    private var imageAspect = 1f
+    private var useImage = false
 
     private var animStart = 0L
     private var lyricMorphStart = 0L
@@ -238,6 +242,10 @@ class AodEffectView @JvmOverloads constructor(
         val newText = settings.text.ifBlank { "DozeBeat" }
         val textChanged = userText != newText
         val densityChanged = settings.density != builtDensity
+        val newImageData = settings.imageData ?: ""
+        val newImageAspect = if (settings.imageAspect > 0.01f) settings.imageAspect else 1f
+        val imageChanged = imageData != newImageData || kotlin.math.abs(imageAspect - newImageAspect) > 0.001f
+        val wasImage = useImage
         mode = settings.mode
         userText = newText
         signature = settings.signature
@@ -245,6 +253,9 @@ class AodEffectView @JvmOverloads constructor(
         density = settings.density.coerceIn(200, 1400)
         aodBurst = settings.aodBurst
         lyricEnabled = settings.lyricEnabled
+        imageData = newImageData
+        imageAspect = newImageAspect
+        useImage = newImageData.isNotBlank()
         if (lyricEnabled && lyricSource == null) lyricSource = LyricSource(context.applicationContext)
         batchHi.color = color
         batchMid.color = color
@@ -254,16 +265,23 @@ class AodEffectView @JvmOverloads constructor(
             lyricLine = ""
             lyricNext = ""
         }
-        if (modeChanged || textChanged || densityChanged) {
-            val target = if (lyricEnabled && lyricActive && lyricLine.isNotBlank()) lyricLine else userText
-            restartIntro(target)
+        if (modeChanged || textChanged || densityChanged || imageChanged || wasImage != useImage) {
+            if (useImage) {
+                lyricActive = false
+                lyricLine = ""
+                lyricNext = ""
+                restartIntro("")
+            } else {
+                val target = if (lyricEnabled && lyricActive && lyricLine.isNotBlank()) lyricLine else userText
+                restartIntro(target)
+            }
         }
         invalidate()
     }
 
     /** 高潮/重播：重新走一遍 满天星 → 聚字 → 保持 */
     fun burst() {
-        val target = if (lyricEnabled && lyricActive && lyricLine.isNotBlank()) lyricLine else userText
+        val target = if (useImage) "" else if (lyricEnabled && lyricActive && lyricLine.isNotBlank()) lyricLine else userText
         restartIntro(target)
         ensureTicker()
         invalidate()
@@ -382,16 +400,16 @@ class AodEffectView @JvmOverloads constructor(
 
         if (width <= 0 || height <= 0) return
 
-        // 歌词：每秒最多查一次媒体元数据；换句时只做粒子目标重定向
-        if (!snapshotMode && lyricEnabled) syncLyric()
+        // 歌词：每秒最多查一次媒体元数据；换句时只做粒子目标重定向（图片粒子模式优先）
+        if (!snapshotMode && lyricEnabled && !useImage) syncLyric()
 
         if (pendingRestart) {
             pendingRestart = false
             val target = presetText.ifBlank { displayText() }
             presetText = ""
-            morphTo(target, intro = true)
+            if (useImage) morphToImage(intro = true) else morphTo(target, intro = true)
         } else if (particles.isEmpty()) {
-            morphTo(displayText(), intro = true)
+            if (useImage) morphToImage(intro = true) else morphTo(displayText(), intro = true)
         }
         if (particles.isEmpty()) return
 
@@ -530,7 +548,7 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     private fun drawNextLyric(canvas: Canvas, w: Float, h: Float) {
-        if (!lyricEnabled || lyricNext.isBlank()) return
+        if (useImage || !lyricEnabled || lyricNext.isBlank()) return
         infoPaint.color = color
         infoPaint.alpha = 95
         infoPaint.textSize = h * 0.021f
@@ -543,9 +561,14 @@ class AodEffectView @JvmOverloads constructor(
      * 粒子从旧字形平滑飞到新字形，单句成本只是一次字形位图采样（不重建 View/不重播入场）。
      */
     private fun syncLyric() {
-        if (!lyricEnabled) return
+        if (!lyricEnabled || useImage) return
         val snap = runCatching { lyricSource?.snapshot() }.getOrNull()
         if (snap == null || snap.current.isBlank()) {
+            val nowDiag = SystemClock.elapsedRealtime()
+            if (nowDiag - lastLyricDiagAt > 5000L) {
+                lastLyricDiagAt = nowDiag
+                emitTrace("lyric_diag=" + (lyricSource?.lastDiag ?: "no_source"))
+            }
             if (lyricActive) {
                 lyricActive = false
                 lyricLine = ""
@@ -580,10 +603,53 @@ class AodEffectView @JvmOverloads constructor(
         if (w <= 0 || h <= 0) return
         val pts = sampleGlyphs(newText, w, h)
         if (pts.isEmpty()) return
+        applyTargets(pts, newText, intro, lyricMorph = !intro)
+    }
 
+    /** 图片粒子模式：把图片轮廓点映射到主文字位置（居中、保持原比例，不压住下方签名） */
+    private fun morphToImage(intro: Boolean) {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
+        val raw = parseImagePoints(imageData)
+        if (raw.isEmpty()) return
+        val aspect = if (imageAspect > 0.01f) imageAspect else 1f
+        val maxW = w * 0.68f
+        val maxH = h * 0.30f
+        var bw = maxW
+        var bh = bw / aspect
+        if (bh > maxH) {
+            bh = maxH
+            bw = bh * aspect
+        }
+        val cx = w * 0.5f
+        val cy = h * 0.43f
+        val pts = raw.map { (nx, ny) ->
+            ((cx + (nx - 0.5f) * bw) / w) to ((cy + (ny - 0.5f) * bh) / h)
+        }
+        applyTargets(pts, "image", intro, lyricMorph = !intro)
+    }
+
+    private fun parseImagePoints(data: String): List<Pair<Float, Float>> {
+        if (data.isBlank()) return emptyList()
+        val out = ArrayList<Pair<Float, Float>>(1300)
+        data.split(';').forEach { seg ->
+            val i = seg.indexOf(',')
+            if (i > 0) {
+                val x = seg.substring(0, i).toFloatOrNull()
+                val y = seg.substring(i + 1).toFloatOrNull()
+                if (x != null && y != null) out.add((x / 1000f).coerceIn(0f, 1f) to (y / 1000f).coerceIn(0f, 1f))
+            }
+        }
+        return out
+    }
+
+    private fun applyTargets(pts: List<Pair<Float, Float>>, label: String, intro: Boolean, lyricMorph: Boolean) {
+        val w = width
+        val h = height
         val now = SystemClock.elapsedRealtime()
         val old = ArrayList(particles)
-        val rand = Random((newText.hashCode() * 31 + if (intro) 7 else 13).toLong() xor now)
+        val rand = Random((label.hashCode() * 31 + if (intro) 7 else 13).toLong() xor now)
         val next = ArrayList<Particle>(pts.size + 8)
         for ((i, pt) in pts.withIndex()) {
             val p = if (i < old.size) {
@@ -610,7 +676,6 @@ class AodEffectView @JvmOverloads constructor(
             next.add(p)
         }
 
-        // 句子变短：多余粒子从最后位置淡出
         fading.clear()
         if (!intro && old.size > pts.size) {
             for (i in pts.size until old.size) {
@@ -625,7 +690,7 @@ class AodEffectView @JvmOverloads constructor(
         particles = next
         builtWidth = w
         builtHeight = h
-        builtText = newText
+        builtText = label
         builtDensity = density
         lastMorphAt = now
         if (intro) {
@@ -636,8 +701,8 @@ class AodEffectView @JvmOverloads constructor(
             if (animStart == 0L) animStart = now - STAR_MS - MORPH_MS
         }
         kick()
-        emitTrace("particles=" + particles.size + " text=" + newText + " style=dot"
-                + if (intro) "" else " lyric_morph=1")
+        emitTrace("particles=" + particles.size + " text=" + label + " style=dot"
+                + if (lyricMorph) " lyric_morph=1" else "")
     }
 
     /** 位图采样字形：只分配文字带高度，逐格扫描，按密度控制粒子上限 */

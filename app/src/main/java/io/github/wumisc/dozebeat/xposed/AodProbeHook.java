@@ -53,6 +53,7 @@ public final class AodProbeHook {
 
     private static final String SYSTEMUI = "com.android.systemui";
     private static final String CONFIG_ACTION = "io.github.wumisc.dozebeat.CONFIG";
+    private static final String LYRIC_ACTION = "io.github.wumisc.dozebeat.LYRIC";
     private static final String HELLO_ACTION = "io.github.wumisc.dozebeat.HELLO";
     private static final String HIDE_ACTION = "io.github.wumisc.dozebeat.HIDE";
     private static final String APP_PACKAGE = "io.github.wumisc.dozebeat";
@@ -1416,11 +1417,19 @@ public final class AodProbeHook {
             HookReport.report(ctx, sPkg, "screen_receiver", "registered");
             IntentFilter filter = new IntentFilter(CONFIG_ACTION);
             filter.addAction(HIDE_ACTION);
+            filter.addAction(LYRIC_ACTION);
             final int gen2 = myGen();
             ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent intent) {
                     if (gen2 != myGen()) return;
+                    if (LYRIC_ACTION.equals(intent.getAction())) {
+                        ProbeConfig.setPushedLyric(
+                                intent.getStringExtra("cur"),
+                                intent.getStringExtra("next"),
+                                intent.getStringExtra("title"));
+                        return;
+                    }
                     if (HIDE_ACTION.equals(intent.getAction())) {
                         // 急停：把已经挂上的层从窗口里摘掉，不依赖宿主重启
                         for (WeakReference<View> ref : new ArrayList<>(LAYERS)) {

@@ -20,6 +20,10 @@ data class EffectSettings(
     val aodBurst: Boolean = false,
     /** 歌词模式：有正在播放的媒体且能读到歌词时，AOD 直接显示当前一句 */
     val lyricEnabled: Boolean = true,
+    /** 图片粒子模式：非空时用图片轮廓点阵代替文字（"x,y;x,y..."，坐标 0..1000） */
+    val imageData: String = "",
+    /** 图片宽高比（宽/高），用于按原比例居中排版 */
+    val imageAspect: Float = 1f,
 ) {
     fun toBundle(): Bundle = Bundle().apply {
         putString(KEY_MODE, mode)
@@ -30,6 +34,8 @@ data class EffectSettings(
         putBoolean(KEY_ENABLED, enabled)
         putBoolean(KEY_AOD_BURST, aodBurst)
         putBoolean(KEY_LYRIC, lyricEnabled)
+        putString(KEY_IMAGE_DATA, imageData)
+        putFloat(KEY_IMAGE_ASPECT, imageAspect)
     }
 
     companion object {
@@ -45,6 +51,8 @@ data class EffectSettings(
         const val KEY_ENABLED = "enabled"
         const val KEY_AOD_BURST = "aodBurst"
         const val KEY_LYRIC = "lyric"
+        const val KEY_IMAGE_DATA = "imageData"
+        const val KEY_IMAGE_ASPECT = "imageAspect"
 
         private const val PREF = "effect"
 
@@ -59,6 +67,8 @@ data class EffectSettings(
                 enabled = p.getBoolean(KEY_ENABLED, true),
                 aodBurst = p.getBoolean(KEY_AOD_BURST, false),
                 lyricEnabled = p.getBoolean(KEY_LYRIC, true),
+                imageData = p.getString(KEY_IMAGE_DATA, "") ?: "",
+                imageAspect = p.getFloat(KEY_IMAGE_ASPECT, 1f),
             )
         }
 
@@ -73,6 +83,8 @@ data class EffectSettings(
                 .putBoolean(KEY_AOD_BURST, s.aodBurst)
                 .putBoolean(KEY_ENABLED, s.enabled)
                 .putBoolean(KEY_LYRIC, s.lyricEnabled)
+                .putString(KEY_IMAGE_DATA, s.imageData)
+                .putFloat(KEY_IMAGE_ASPECT, s.imageAspect)
                 .apply()
         }
     }

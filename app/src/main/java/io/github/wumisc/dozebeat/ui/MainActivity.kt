@@ -2,7 +2,10 @@ package io.github.wumisc.dozebeat.ui
 
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -56,11 +59,13 @@ import androidx.core.content.FileProvider
 import io.github.wumisc.dozebeat.core.ProbeReport
 import io.github.wumisc.dozebeat.effect.AodEffectView
 import io.github.wumisc.dozebeat.effect.EffectSnapshot
+import io.github.wumisc.dozebeat.effect.ImageParticleSampler
 import io.github.wumisc.dozebeat.effect.EffectSettings
 import io.github.wumisc.dozebeat.probe.ProbeRunner
 import io.github.wumisc.dozebeat.rootbridge.RootBridge
 import io.github.wumisc.dozebeat.service.HostRegistry
 import io.github.wumisc.dozebeat.service.LogCenter
+import io.github.wumisc.dozebeat.service.LyricAccessService
 import io.github.wumisc.dozebeat.service.ModuleServiceBridge
 import io.github.wumisc.dozebeat.uikit.LiquidNavHost
 import io.github.wumisc.dozebeat.uikit.LiquidNavPage
@@ -444,9 +449,56 @@ private fun EffectPage(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var snapshotBusy by remember { mutableStateOf(false) }
+    var imageBusy by remember { mutableStateOf(false) }
+    var lyricAccessOn by remember { mutableStateOf(LyricAccessService.isEnabled(context)) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            lyricAccessOn = LyricAccessService.isEnabled(context)
+            delay(1000)
+        }
+    }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            imageBusy = true
+            val base = settings
+            scope.launch {
+                val res = withContext(Dispatchers.IO) { ImageParticleSampler.sample(context, uri) }
+                imageBusy = false
+                if (res != null && res.count > 0) {
+                    onChange(base.copy(imageData = res.data, imageAspect = res.aspect))
+                    Toast.makeText(context, "已生成 ${res.count} 个粒子", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "图片解析失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
     PageColumn {
         Text("息屏粒子文字", fontSize = 22.sp, color = Color.White)
-        Text("输一行字 → 离屏采样 → 粒子聚合成字 → 呼吸保持；播放音乐时自动逐句粒子变形显示歌词", fontSize = 13.sp, color = Color(0xFF9E9E9E))
+
+        // 标题下方直接放"选图片/选文字"入口
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(
+                modifier = Modifier.weight(1f),
+                enabled = !imageBusy,
+                onClick = { imagePicker.launch("image/*") },
+            ) {
+                Text(if (imageBusy) "正在解析图片…" else if (settings.imageData.isNotBlank()) "更换图片粒子" else "选择图片生成粒子")
+            }
+            if (settings.imageData.isNotBlank()) {
+                OutlinedButton(onClick = { onChange(settings.copy(imageData = "", imageAspect = 1f)) }) {
+                    Text("用文字")
+                }
+            }
+        }
+        Text(
+            if (settings.imageData.isNotBlank())
+                "当前：图片粒子模式（按图片轮廓逐点采样，优先于文字与歌词）"
+            else
+                "输一行字 → 离屏采样 → 粒子聚合成字 → 呼吸保持；播放音乐时自动逐句粒子变形显示歌词",
+            fontSize = 13.sp,
+            color = Color(0xFF9E9E9E),
+        )
 
         Box(
             modifier = Modifier
@@ -532,8 +584,23 @@ private fun EffectPage(
             modifier = Modifier.fillMaxWidth(),
             onClick = { onChange(settings.copy(lyricEnabled = !settings.lyricEnabled)) },
         ) {
-            Text(if (settings.lyricEnabled) "息屏歌词（LyricInfo/媒体元数据）：开" else "息屏歌词：关")
+            Text(if (settings.lyricEnabled) "息屏歌词：开" else "息屏歌词：关")
         }
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+            },
+        ) {
+            Text(if (lyricAccessOn) "歌词读取权限：已开启（通知使用权）" else "点此开启歌词读取权限（通知使用权）")
+        }
+        Text(
+            "多数播放器不会把歌词写进系统媒体信息；开启通知使用权后由 DozeBeat 读取播放器会话，缺歌词时自动按歌名联网匹配。",
+            fontSize = 12.sp,
+            color = Color(0xFF9E9E9E),
+        )
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Button(modifier = Modifier.weight(1f), onClick = onApply) {

@@ -6,6 +6,9 @@
          不进入 AGSL / RenderEffect 路径，因此显式放开清单校验。 -->
     <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp.blur" />
 
+    <!-- 歌词在线补全（播放器媒体元数据没有歌词时按歌名匹配） -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- M0 探针刻意不申请任何危险权限：
          不用悬浮窗（SYSTEM_ALERT_WINDOW）、不用麦克风（RECORD_AUDIO）、
          不读外部存储。root 仅作为可选探针增强，由 RootBridge 运行时探测。 -->
@@ -48,6 +51,17 @@
                 <action android:name="io.github.wumisc.dozebeat.HOOK_EVENT" />
             </intent-filter>
         </receiver>
+
+        <!-- 歌词读取：用户手动授予通知使用权后，由 App 进程读媒体会话并推到 AOD -->
+        <service
+            android:name=".service.LyricAccessService"
+            android:exported="true"
+            android:label="DozeBeat 歌词读取"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
 
         <provider
             android:name="androidx.core.content.FileProvider"
