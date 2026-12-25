@@ -29,18 +29,23 @@ class LyricAccessService : NotificationListenerService() {
 
     private val source by lazy { LyricSource(applicationContext) }
     private val executor = Executors.newSingleThreadScheduledExecutor()
+    private val netExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var lastEmptySentAt = 0L
     @Volatile private var lastSentKey = ""
+    private val lyricLock = Any()
     private var lyricCacheKey = ""
     private var lyricCacheRaw: String? = null
+    private var netFetchKey = ""
+    @Volatile private var netFetchPending = false
 
     override fun onCreate() {
         super.onCreate()
-        executor.scheduleWithFixedDelay({ runCatching { pollOnce() } }, 0L, 600L, TimeUnit.MILLISECONDS)
+        executor.scheduleWithFixedDelay({ runCatching { pollOnce() } }, 0L, 250L, TimeUnit.MILLISECONDS)
     }
 
     override fun onDestroy() {
         executor.shutdownNow()
+        netExecutor.shutdownNow()
         super.onDestroy()
     }
 
@@ -69,9 +74,11 @@ class LyricAccessService : NotificationListenerService() {
         val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
         var snap = source.snapshotFrom(c)
         if (snap == null && title.isNotBlank()) {
-            val raw = fetchOnlineLyric(title, artist)
+            val raw = fetchOnlineLyricCached(title, artist)
             if (raw != null) {
                 snap = source.snapshotFromRaw(raw, title, source.positionOf(c))
+            } else {
+                scheduleOnlineFetch(title, artist)
             }
         }
         if (snap == null) {
@@ -109,17 +116,38 @@ class LyricAccessService : NotificationListenerService() {
         }
     }
 
-    /** 先查媒体元数据；没有则联网匹配 LRC（按歌名+歌手缓存） */
-    private fun fetchOnlineLyric(title: String, artist: String): String? {
+    /** 联网匹配结果（只读缓存，不阻塞 250ms 轮询） */
+    private fun fetchOnlineLyricCached(title: String, artist: String): String? {
         val key = title.trim().lowercase() + "|" + artist.trim().lowercase()
-        if (key == lyricCacheKey) return lyricCacheRaw
-        lyricCacheKey = key
-        lyricCacheRaw = null
-        val raw = runCatching { searchNetease(title, artist) }.getOrNull()
-        if (!raw.isNullOrBlank() && raw.contains("[") && raw.contains("]")) {
-            lyricCacheRaw = raw
+        synchronized(lyricLock) {
+            if (key != lyricCacheKey) return null
+            return lyricCacheRaw
         }
-        return lyricCacheRaw
+    }
+
+    /** 后台线程联网匹配 LRC；同一首歌只请求一次 */
+    private fun scheduleOnlineFetch(title: String, artist: String) {
+        val key = title.trim().lowercase() + "|" + artist.trim().lowercase()
+        synchronized(lyricLock) {
+            if (key == netFetchKey || netFetchPending) return
+            if (key == lyricCacheKey && lyricCacheRaw != null) return
+            netFetchKey = key
+            netFetchPending = true
+        }
+        runCatching {
+            netExecutor.execute {
+                val raw = runCatching { searchNetease(title, artist) }.getOrNull()
+                synchronized(lyricLock) {
+                    if (netFetchKey == key) {
+                        lyricCacheKey = key
+                        lyricCacheRaw = if (!raw.isNullOrBlank() && raw.contains("[") && raw.contains("]")) raw else null
+                        netFetchPending = false
+                    }
+                }
+            }
+        }.onFailure {
+            synchronized(lyricLock) { netFetchPending = false }
+        }
     }
 
     private fun searchNetease(title: String, artist: String): String? {

@@ -39,7 +39,7 @@ class LyricSource(private val context: Context) {
     /** 宿主进程心跳节流：每秒最多读一次 */
     fun snapshot(): Snapshot? {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastPollAt < 500L) return cached
+        if (now - lastPollAt < 180L) return cached
         lastPollAt = now
         cached = runCatching { read() }.getOrNull()
         return cached
@@ -91,7 +91,7 @@ class LyricSource(private val context: Context) {
         if (parts.size < 4) return null
         val ts = parts[0].toLongOrNull() ?: return null
         val age = SystemClock.elapsedRealtime() - ts
-        if (age < 0 || age > 6000L) return null
+        if (age < 0 || age > 2500L) return null
         val cur = parts[1]
         val next = parts[2]
         val title = parts[3]
