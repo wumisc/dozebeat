@@ -131,6 +131,30 @@ object ModuleServiceBridge {
      * 同时发一条配置广播，让已经挂上的测试层立刻按新颜色重绘；
      * 广播只是"立即生效"的快捷方式，真正的代码替换仍走 hotReloadModule。
      */
+    /** 只推送配置广播（不触发代码热重载），用于 App 内滑杆/开关实时同步到息屏层 */
+    fun pushConfig(context: Context, extras: Bundle) {
+        for (pkg in HOSTS) {
+            try {
+                val i = android.content.Intent(CONFIG_ACTION).setPackage(pkg)
+                i.putExtras(extras)
+                context.sendBroadcast(i)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /** 让下一次息屏重新播放一次满天星散开聚合动画 */
+    fun resetIntro(context: Context) {
+        for (pkg in HOSTS) {
+            try {
+                val i = android.content.Intent(CONFIG_ACTION).setPackage(pkg)
+                i.putExtra("resetIntro", true)
+                context.sendBroadcast(i)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     fun hotReload(context: Context, extras: Bundle) {
         val s = service
         if (s == null) {

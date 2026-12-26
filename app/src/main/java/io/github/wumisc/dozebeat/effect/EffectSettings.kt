@@ -26,6 +26,12 @@ data class EffectSettings(
     val imageAspect: Float = 1f,
     /** 经典粒子特效：非空时优先显示 3D 玫瑰/爱心/银河/烟花/星球 */
     val preset: String = "",
+    /** 粒子大小倍率（0.7 ~ 1.4） */
+    val particleSize: Float = 1f,
+    /** 粒子亮度倍率（0.6 ~ 1.1） */
+    val brightness: Float = 1f,
+    /** 3D 特效旋转速度倍率（0.3 ~ 1.8） */
+    val spinSpeed: Float = 1f,
 ) {
     fun toBundle(): Bundle = Bundle().apply {
         putString(KEY_MODE, mode)
@@ -39,6 +45,9 @@ data class EffectSettings(
         putString(KEY_IMAGE_DATA, imageData)
         putFloat(KEY_IMAGE_ASPECT, imageAspect)
         putString(KEY_PRESET, preset)
+        putFloat(KEY_PARTICLE_SIZE, particleSize)
+        putFloat(KEY_BRIGHTNESS, brightness)
+        putFloat(KEY_SPIN_SPEED, spinSpeed)
     }
 
     companion object {
@@ -57,6 +66,9 @@ data class EffectSettings(
         const val KEY_IMAGE_DATA = "imageData"
         const val KEY_IMAGE_ASPECT = "imageAspect"
         const val KEY_PRESET = "preset"
+        const val KEY_PARTICLE_SIZE = "particleSize"
+        const val KEY_BRIGHTNESS = "brightness"
+        const val KEY_SPIN_SPEED = "spinSpeed"
 
         private const val PREF = "effect"
 
@@ -74,6 +86,9 @@ data class EffectSettings(
                 imageData = p.getString(KEY_IMAGE_DATA, "") ?: "",
                 imageAspect = p.getFloat(KEY_IMAGE_ASPECT, 1f),
                 preset = p.getString(KEY_PRESET, "") ?: "",
+                particleSize = p.getFloat(KEY_PARTICLE_SIZE, 1f),
+                brightness = p.getFloat(KEY_BRIGHTNESS, 1f),
+                spinSpeed = p.getFloat(KEY_SPIN_SPEED, 1f),
             )
         }
 
@@ -91,6 +106,9 @@ data class EffectSettings(
                 .putString(KEY_IMAGE_DATA, s.imageData)
                 .putFloat(KEY_IMAGE_ASPECT, s.imageAspect)
                 .putString(KEY_PRESET, s.preset)
+                .putFloat(KEY_PARTICLE_SIZE, s.particleSize)
+                .putFloat(KEY_BRIGHTNESS, s.brightness)
+                .putFloat(KEY_SPIN_SPEED, s.spinSpeed)
                 .apply()
         }
     }

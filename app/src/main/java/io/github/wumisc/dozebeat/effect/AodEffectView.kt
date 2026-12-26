@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 40
+        const val BUILD_TAG = 41
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -69,6 +69,12 @@ class AodEffectView @JvmOverloads constructor(
         private const val SCATTER_MS = 800L
         /** 记录"当前特效第一次满天星散开动画是否已播放过"（同进程跨 AOD 视图实例共享） */
         private const val PROP_INTRO_KEY = "dozebeat.intro.key"
+
+        /** 清除入场记忆：下一次息屏重新播放一次满天星散开 */
+        @JvmStatic
+        fun resetIntroMemory() {
+            runCatching { System.setProperty(PROP_INTRO_KEY, "") }
+        }
 
         /** 主文字基线（无指纹后固定屏幕比例，签名在其下方） */
         private const val TEXT_BASE_Y_FRAC = 0.56f
@@ -129,6 +135,9 @@ class AodEffectView @JvmOverloads constructor(
     private var signature = ""
     private var color = 0xFF00E5FF.toInt()
     private var density = 600
+    private var particleSizeScale = 1f
+    private var brightnessScale = 1f
+    private var spinSpeedScale = 1f
     private var aodBurst = false
     private var aodBurstSynced = false
     private var lastAodBurstSetting = false
@@ -463,12 +472,7 @@ class AodEffectView @JvmOverloads constructor(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (w > 0) {
-            val sw = (w / 1280f * 4.8f).coerceIn(3.0f, 8.0f)
-            batchHi.strokeWidth = sw
-            batchMid.strokeWidth = sw * 0.92f
-            batchLow.strokeWidth = sw * 0.85f
-        }
+        applyStrokeWidths(w)
         if (w != builtWidth || h != builtHeight) {
             particles.clear()
             fading.clear()
@@ -652,8 +656,16 @@ class AodEffectView @JvmOverloads constructor(
         canvas.restore()
     }
 
+    private fun applyStrokeWidths(w: Int) {
+        if (w <= 0) return
+        val sw = (w / 1280f * 4.8f).coerceIn(3.0f, 8.0f) * particleSizeScale
+        batchHi.strokeWidth = sw
+        batchMid.strokeWidth = sw * 0.92f
+        batchLow.strokeWidth = sw * 0.85f
+    }
+
     private fun addPoint(x: Float, y: Float, alpha: Int) {
-        val a = alpha.coerceIn(0, 250)
+        val a = (alpha * brightnessScale).toInt().coerceIn(0, 250)
         val idx = when {
             a >= 195 -> 0
             a >= 115 -> 1
@@ -828,7 +840,7 @@ class AodEffectView @JvmOverloads constructor(
 
     /** 每帧只算一次旋转角/缩放/投影中心，避免每粒子重复三角函数与临时数组分配 */
     private fun preparePresetFrame(now: Long, w: Float, h: Float) {
-        val t = now / 1000f
+        val t = now / 1000f * spinSpeedScale
         val ang = when (presetKey) {
             ShapePresets.HEART -> sin(t * 0.85f) * 0.62f
             ShapePresets.FIREWORKS -> t * 0.22f

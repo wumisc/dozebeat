@@ -3,13 +3,15 @@ package io.github.wumisc.dozebeat.ui
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,14 +22,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -35,7 +37,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -49,20 +53,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import android.widget.Toast
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
-import io.github.wumisc.dozebeat.core.ProbeReport
 import io.github.wumisc.dozebeat.effect.AodEffectView
+import io.github.wumisc.dozebeat.effect.EffectSettings
 import io.github.wumisc.dozebeat.effect.EffectSnapshot
 import io.github.wumisc.dozebeat.effect.ImageParticleSampler
 import io.github.wumisc.dozebeat.effect.ShapePresets
-import io.github.wumisc.dozebeat.effect.EffectSettings
 import io.github.wumisc.dozebeat.probe.ProbeRunner
 import io.github.wumisc.dozebeat.rootbridge.RootBridge
 import io.github.wumisc.dozebeat.service.HostRegistry
@@ -79,30 +83,22 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
-/**
- * M0 探针面板（API102）：框架状态 → 运行探针 → 热重载 → hook 证据 → 验证指引。
- *
- * API102 起模块不再注入自身进程，"模块是否生效"从 XposedService 查：
- * 框架连接、作用域、运行中的注入目标都在第一页展示。
- */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        io.github.wumisc.dozebeat.service.LogCenter.purgeIfVersionChanged(this)
+        LogCenter.purgeIfVersionChanged(this)
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     background = Color.Black,
-                    surface = Color(0xFF0E0E12),
+                    surface = Color(0xFF101218),
                     primary = Color(0xFF7FD8FF),
                 ),
             ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
-                    ProbeApp()
+                    DozeBeatApp()
                 }
             }
         }
@@ -110,55 +106,51 @@ class MainActivity : ComponentActivity() {
 }
 
 private val PAGES = listOf(
-    LiquidNavPage("probe", "探针", Icons.Filled.PlayArrow),
     LiquidNavPage("effect", "特效", Icons.Filled.Star),
-    LiquidNavPage("evidence", "证据", Icons.Filled.List),
-    LiquidNavPage("guide", "指引", Icons.Filled.Info),
+    LiquidNavPage("aod", "息屏", Icons.Filled.Info),
+    LiquidNavPage("settings", "设置", Icons.Filled.List),
 )
 
 private val EFFECT_COLORS = listOf(
     0xFF00E5FF.toInt() to "冰蓝",
-    0xFF7C4DFF.toInt() to "紫",
+    0xFF7C4DFF.toInt() to "星紫",
+    0xFFFF4D8D.toInt() to "樱粉",
     0xFFFFB300.toInt() to "琥珀",
-    0xFF00E676.toInt() to "青绿",
-    0xFFFF5252.toInt() to "珊瑚",
-)
-
-private val TEST_COLORS = listOf(
-    "红" to 0xFFFF3040.toInt(),
-    "青" to 0xFF00E5FF.toInt(),
-    "紫" to 0xFFB388FF.toInt(),
+    0xFF00E676.toInt() to "极光绿",
+    0xFFFFFFFF.toInt() to "月白",
 )
 
 @Composable
-private fun ProbeApp() {
+private fun DozeBeatApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
     val navState = rememberLiquidNavState(PAGES, initialIndex = 0)
 
-    var running by remember { mutableStateOf(false) }
-    var summary by remember { mutableStateOf<String?>(null) }
-    var probeFile by remember { mutableStateOf<File?>(null) }
-    var events by remember { mutableStateOf<List<ProbeReport.HookEvent>>(emptyList()) }
-    var rootAvailable by remember { mutableStateOf<Boolean?>(null) }
-    var bridge by remember { mutableStateOf(ModuleServiceBridge.snapshot()) }
-    var injected by remember { mutableStateOf(HostRegistry.labels()) }
-    var chosenColor by remember { mutableIntStateOf(TEST_COLORS[0].second) }
-    var layerVisible by remember { mutableStateOf(true) }
-    var reloadResult by remember { mutableStateOf<String?>(null) }
     var effect by remember { mutableStateOf(EffectSettings.load(context)) }
     var previewBurst by remember { mutableIntStateOf(0) }
+    var bridge by remember { mutableStateOf(ModuleServiceBridge.snapshot()) }
+    var injected by remember { mutableStateOf(HostRegistry.labels()) }
+    var reloadResult by remember { mutableStateOf<String?>(null) }
+    var rootAvailable by remember { mutableStateOf<Boolean?>(null) }
+    var probeFile by remember { mutableStateOf<File?>(null) }
+    var probeSummary by remember { mutableStateOf<String?>(null) }
+    var probeRunning by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         rootAvailable = withContext(Dispatchers.IO) { RootBridge.available() }
         while (isActive) {
             bridge = ModuleServiceBridge.snapshot()
             injected = HostRegistry.labels()
-            events = withContext(Dispatchers.IO) { ProbeRunner.readHookEvents(context, cap = 60) }
             reloadResult = bridge.lastResult
             delay(2000)
         }
+    }
+
+    // 所有修改自动保存并实时推送到已注入的宿主，无需再手动点“下发”
+    LaunchedEffect(effect) {
+        delay(280)
+        EffectSettings.save(context, effect)
+        ModuleServiceBridge.pushConfig(context, effect.toBundle())
     }
 
     LiquidNavHost(
@@ -167,21 +159,48 @@ private fun ProbeApp() {
         background = Color.Black,
     ) { index ->
         when (index) {
-            0 -> ProbePage(
-                running = running,
-                summary = summary,
-                probeFile = probeFile,
-                rootAvailable = rootAvailable,
+            0 -> EffectPage(
+                settings = effect,
+                burstPulse = previewBurst,
+                onChange = { effect = it },
+                onReplay = {
+                    previewBurst++
+                    val b = effect.toBundle().apply { putBoolean("burst", true) }
+                    ModuleServiceBridge.pushConfig(context, b)
+                    Toast.makeText(context, "已重新播放聚合动画", Toast.LENGTH_SHORT).show()
+                },
+            )
+
+            1 -> AodPage(
+                settings = effect,
                 bridge = bridge,
                 injected = injected,
-                chosenColor = chosenColor,
-                layerVisible = layerVisible,
+                onChange = { effect = it },
+                onResetIntro = {
+                    ModuleServiceBridge.resetIntro(context)
+                    Toast.makeText(context, "已设置：下次息屏重新播放聚合动画", Toast.LENGTH_SHORT).show()
+                },
+            )
+
+            else -> SettingsPage(
+                bridge = bridge,
+                injected = injected,
                 reloadResult = reloadResult,
-                onColor = { chosenColor = it },
-                onToggleLayer = { layerVisible = !layerVisible },
-                onRun = {
-                    running = true
-                    summary = null
+                rootAvailable = rootAvailable,
+                probeRunning = probeRunning,
+                probeSummary = probeSummary,
+                probeFile = probeFile,
+                onCopyLog = {
+                    val ok = LogCenter.copy(context, LogCenter.build(context))
+                    Toast.makeText(
+                        context,
+                        if (ok) "日志已复制，可直接粘贴发送" else "复制失败，请检查剪贴板权限",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                onRunProbe = {
+                    probeRunning = true
+                    probeSummary = null
                     scope.launch {
                         try {
                             val version = context.packageManager
@@ -189,43 +208,24 @@ private fun ProbeApp() {
                             val outcome = ProbeRunner.run(context, version)
                             probeFile = outcome.file
                             val r = outcome.report
-                            summary = buildString {
+                            probeSummary = buildString {
                                 appendLine("ROM：${r.rom.displayName}")
-                                appendLine("设置键命中：${r.settingsHits.size} 个")
-                                r.settingsHits.take(10).forEach { appendLine("  ${it.namespace}/${it.key} = ${it.value}") }
                                 appendLine("AOD 宿主：" + r.hostPackages.filter { it.installed }
                                     .joinToString { "${it.packageName}(${it.versionName})" }
                                     .ifEmpty { "未发现独立宿主" })
                                 appendLine("root：${if (r.root.available) "可用" else "不可用"}")
                                 appendLine("模块自检：${r.selfCheck.note}")
-                                appendLine("AOD 键扫描：${r.root.settingsScanLines.size} 行")
-                                r.root.settingsScanLines.take(12).forEach { appendLine("  $it") }
                                 appendLine("hook 事件：${r.hookEvents.size} 条")
                                 outcome.downloadCopy?.let { appendLine("副本：$it") }
                             }
                         } catch (t: Throwable) {
-                            summary = "探针失败：$t"
+                            probeSummary = "探针失败：$t"
                         } finally {
-                            running = false
+                            probeRunning = false
                         }
                     }
                 },
-                onHideAll = {
-                    reloadResult = ModuleServiceBridge.hideAll(context)
-                },
-                onRestartHosts = {
-                    reloadResult = ModuleServiceBridge.restartHosts()
-                },
-                onHotReload = {
-                    val extras = Bundle().apply {
-                        putInt("color", chosenColor)
-                        putBoolean("enabled", layerVisible)
-                        putInt("thickness", 1)
-                    }
-                    ModuleServiceBridge.hotReload(context, extras)
-                    reloadResult = "已发起热重载…"
-                },
-                onExport = export@{
+                onExportProbe = export@{
                     val file = probeFile ?: return@export
                     try {
                         val uri = FileProvider.getUriForFile(
@@ -239,203 +239,13 @@ private fun ProbeApp() {
                     } catch (_: Throwable) {
                     }
                 },
-            )
-
-            1 -> EffectPage(
-                settings = effect,
-                burstPulse = previewBurst,
-                onChange = {
-                    effect = it
-                    EffectSettings.save(context, it)
+                onClearLayer = {
+                    reloadResult = ModuleServiceBridge.hideAll(context)
                 },
-                onApply = {
-                    EffectSettings.save(context, effect)
-                    ModuleServiceBridge.hotReload(context, effect.toBundle())
-                    reloadResult = "已下发特效配置：" + effect.text
-                },
-                onBurst = {
-                    previewBurst++
-                    val b = effect.toBundle().apply { putBoolean("burst", true) }
-                    ModuleServiceBridge.hotReload(context, b)
-                    reloadResult = "高潮已下发；若当前亮屏，进入息屏时补爆"
+                onRestartHosts = {
+                    reloadResult = ModuleServiceBridge.restartHosts()
                 },
             )
-
-            2 -> EvidencePage(
-                events = events,
-                timeFmt = timeFmt,
-                onCopyLog = {
-                    val text = LogCenter.build(context)
-                    val ok = LogCenter.copy(context, text)
-                    Toast.makeText(
-                        context,
-                        if (ok) "日志已复制，可直接粘贴发回" else "复制失败，检查剪贴板权限",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                },
-            )
-            else -> GuidePage()
-        }
-    }
-}
-
-@Composable
-private fun ProbePage(
-    running: Boolean,
-    summary: String?,
-    probeFile: File?,
-    rootAvailable: Boolean?,
-    bridge: ModuleServiceBridge.Snapshot,
-    injected: List<String>,
-    chosenColor: Int,
-    layerVisible: Boolean,
-    reloadResult: String?,
-    onColor: (Int) -> Unit,
-    onToggleLayer: () -> Unit,
-    onRun: () -> Unit,
-    onHideAll: () -> Unit,
-    onRestartHosts: () -> Unit,
-    onHotReload: () -> Unit,
-    onExport: () -> Unit,
-) {
-    PageColumn {
-        Text("DozeBeat · M0 探针", fontSize = 22.sp, color = Color.White)
-        Text("API 102 · 息屏特效可行性验证 · 0.0.4-m0", fontSize = 13.sp, color = Color(0xFF9E9E9E))
-
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121218))) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                StatusRow(
-                    "libxposed 框架",
-                    if (bridge.connected) "${bridge.framework} · API ${bridge.apiVersion}"
-                    else "未连接（检查 LSPosed 是否在运行）",
-                    bridge.connected && bridge.apiVersion >= 102,
-                )
-                StatusRow(
-                    "作用域",
-                    if (bridge.scope.isEmpty()) "未读取到（先启用模块）"
-                    else bridge.scope.joinToString(", "),
-                    bridge.scope.containsAll(listOf("com.android.systemui", "com.miui.aod")),
-                )
-                StatusRow(
-                    "注入目标",
-                    if (bridge.targets.isEmpty()) "当前没有运行中的宿主"
-                    else bridge.targets.joinToString { "${it.process}(${it.state})" },
-                    bridge.targets.isNotEmpty(),
-                )
-                StatusRow(
-                    "注入回执",
-                    if (injected.isEmpty()) "还没有宿主回报（代码没进宿主进程）"
-                    else injected.joinToString(" · ") { it.substringBefore(" uid=") },
-                    injected.isNotEmpty(),
-                )
-                StatusRow("注入方式", "AOD 宿主 View 树（非悬浮窗）", true)
-                StatusRow(
-                    "root（可选）",
-                    when (rootAvailable) {
-                        null -> "检测中…"
-                        true -> "可用"
-                        false -> "不可用（不影响注入主路径）"
-                    },
-                    rootAvailable == true,
-                )
-            }
-        }
-
-        val appCtx = LocalContext.current
-        Button(enabled = !running, modifier = Modifier.fillMaxWidth(), onClick = onRun) {
-            Text(if (running) "探针运行中…" else "运行探针（生成 probe.json）")
-        }
-
-        OutlinedButton(
-            modifier = Modifier.fillMaxWidth(),
-            onClick = {
-                val r = io.github.wumisc.dozebeat.rootbridge.RootBridge.scheduleOffSnapshot(8)
-                Toast.makeText(
-                    appCtx,
-                    if (r.ok) "8 秒后抓取，请立刻息屏并停 10 秒" else "root 不可用：${r.output.take(40)}",
-                    Toast.LENGTH_LONG,
-                ).show()
-            },
-        ) {
-            Text("息屏采样（8 秒后抓 SurfaceFlinger 图层）")
-        }
-
-        if (bridge.connected && injected.isEmpty()) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1200))) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "框架已连上，但宿主里没有回执 —— 说明模块没被加载进 SystemUI。\n" +
-                            "常见原因：启用后没重启过宿主进程；框架 API 低于 102；模块作用域被改。\n" +
-                            "先重启宿主（root）再看一次，仍为空就把新 probe.json 发回。",
-                        fontSize = 12.sp,
-                        color = Color(0xFFFFCC80),
-                        lineHeight = 18.sp,
-                    )
-                    OutlinedButton(onClick = onRestartHosts) {
-                        Text("重启宿主进程（root，SystemUI 会自动恢复）")
-                    }
-                }
-            }
-        }
-
-        Text("热加载", fontSize = 18.sp, color = Color.White)
-        Text(
-            "改测试层颜色 / 显隐，直接下发给运行中的 SystemUI / 万象息屏，" +
-                "不重启进程；代码级重载走 API102 hot reload。",
-            fontSize = 12.sp,
-            color = Color(0xFF9E9E9E),
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            TEST_COLORS.forEach { (name, color) ->
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color(color))
-                        .border(
-                            width = if (color == chosenColor) 3.dp else 1.dp,
-                            color = if (color == chosenColor) Color.White else Color(0x33FFFFFF),
-                            shape = CircleShape,
-                        )
-                        .clickable { onColor(color) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(name, fontSize = 10.sp, color = Color.Black.copy(alpha = 0.75f))
-                }
-            }
-            OutlinedButton(onClick = onToggleLayer) {
-                Text(if (layerVisible) "隐藏测试层" else "显示测试层")
-            }
-        }
-
-        Button(modifier = Modifier.fillMaxWidth(), onClick = onHotReload) {
-            Text("热重载注入（无需重启 SystemUI）")
-        }
-        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onHideAll) {
-            Text("立即清除特效层（状态栏/桌面出现异常色块时点这个）")
-        }
-
-        reloadResult?.let {
-            Text(it, fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF80CBC4))
-        }
-
-        summary?.let {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121218))) {
-                Text(
-                    it,
-                    modifier = Modifier.padding(12.dp),
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = Color(0xFFE0E0E0),
-                )
-            }
-        }
-
-        if (probeFile != null) {
-            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onExport) {
-                Text("导出 probe.json")
-            }
         }
     }
 }
@@ -445,20 +255,13 @@ private fun EffectPage(
     settings: EffectSettings,
     burstPulse: Int,
     onChange: (EffectSettings) -> Unit,
-    onApply: () -> Unit,
-    onBurst: () -> Unit,
+    onReplay: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var snapshotBusy by remember { mutableStateOf(false) }
     var imageBusy by remember { mutableStateOf(false) }
-    var lyricAccessOn by remember { mutableStateOf(LyricAccessService.isEnabled(context)) }
-    LaunchedEffect(Unit) {
-        while (isActive) {
-            lyricAccessOn = LyricAccessService.isEnabled(context)
-            delay(1000)
-        }
-    }
+
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             imageBusy = true
@@ -475,56 +278,21 @@ private fun EffectPage(
             }
         }
     }
+
+    val textMode = settings.preset.isBlank() && settings.imageData.isBlank()
+
     PageColumn {
-        Text("息屏粒子文字", fontSize = 22.sp, color = Color.White)
+        Text("DozeBeat", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("让息屏粒子随你而变", fontSize = 13.sp, color = Color(0xFF8E94A3))
 
-        // 标题下方直接放"选图片/选文字"入口
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                modifier = Modifier.weight(1f),
-                enabled = !imageBusy,
-                onClick = { imagePicker.launch("image/*") },
-            ) {
-                Text(if (imageBusy) "正在解析图片…" else if (settings.imageData.isNotBlank()) "更换图片粒子" else "选择图片生成粒子")
-            }
-            if (settings.preset.isNotBlank() || settings.imageData.isNotBlank()) {
-                OutlinedButton(onClick = { onChange(settings.copy(preset = "", imageData = "", imageAspect = 1f)) }) {
-                    Text("用文字")
-                }
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ShapePresets.keys.forEach { key ->
-                OutlinedButton(
-                    onClick = { onChange(settings.copy(preset = if (settings.preset == key) "" else key)) },
-                ) {
-                    Text(
-                        (if (settings.preset == key) "• " else "") + ShapePresets.label(key),
-                        fontSize = 12.sp,
-                    )
-                }
-            }
-        }
-        Text(
-            when {
-                settings.preset.isNotBlank() -> "当前：经典粒子特效「${ShapePresets.label(settings.preset)}」（3D 旋转/脉动，优先于图片/文字/歌词）"
-                settings.imageData.isNotBlank() -> "当前：图片粒子模式（按图片轮廓逐点采样，优先于文字与歌词）"
-                else -> "输一行字 → 离屏采样 → 粒子聚合成字 → 呼吸保持；播放音乐时自动逐句粒子变形显示歌词"
-            },
-            fontSize = 13.sp,
-            color = Color(0xFF9E9E9E),
-        )
-
+        // 实时预览
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(190.dp)
-                .clip(androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
-                .background(Color.Black)
-                .border(1.dp, Color(0x22FFFFFF), androidx.compose.foundation.shape.RoundedCornerShape(18.dp)),
+                .height(210.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Brush.verticalGradient(listOf(Color(0xFF0A0D15), Color.Black)))
+                .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(24.dp)),
             contentAlignment = Alignment.Center,
         ) {
             var previewView by remember { mutableStateOf<AodEffectView?>(null) }
@@ -533,250 +301,449 @@ private fun EffectPage(
                 factory = { ctx -> AodEffectView(ctx).also { previewView = it } },
                 update = { view -> view.apply(settings) },
             )
-            androidx.compose.runtime.LaunchedEffect(burstPulse) {
+            LaunchedEffect(burstPulse) {
                 if (burstPulse > 0) previewView?.burst()
             }
         }
 
-        OutlinedTextField(
-            value = settings.text,
-            onValueChange = { v -> onChange(settings.copy(text = v.take(12))) },
-            label = { Text("息屏文字（最多 12 字）") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        OutlinedTextField(
-            value = settings.signature,
-            onValueChange = { v -> onChange(settings.copy(signature = v.take(20))) },
-            label = { Text("个性签名（小字，可留空）") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-
-        Text("颜色", fontSize = 13.sp, color = Color(0xFF9E9E9E))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            EFFECT_COLORS.forEach { (c, name) ->
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color(c))
-                        .border(
-                            width = if (c == settings.color) 3.dp else 1.dp,
-                            color = if (c == settings.color) Color.White else Color(0x33FFFFFF),
-                            shape = CircleShape,
-                        )
-                        .clickable { onChange(settings.copy(color = c)) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(name, fontSize = 9.sp, color = Color.Black.copy(alpha = 0.7f))
-                }
+        SectionTitle("选择效果")
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ShapePresets.keys.forEach { key ->
+                ChoiceChip(
+                    label = ShapePresets.label(key),
+                    selected = settings.preset == key,
+                    onClick = {
+                        onChange(settings.copy(preset = if (settings.preset == key) "" else key))
+                    },
+                )
             }
-        }
-
-        Text("粒子密度：${settings.density}", fontSize = 13.sp, color = Color(0xFF9E9E9E))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf(300, 600, 900).forEach { d ->
-                OutlinedButton(onClick = { onChange(settings.copy(density = d)) }) {
-                    Text(if (settings.density == d) "• $d" else "$d", fontSize = 12.sp)
-                }
-            }
-        }
-
-        OutlinedButton(
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onChange(settings.copy(enabled = !settings.enabled)) },
-        ) {
-            Text(if (settings.enabled) "息屏特效：已启用" else "息屏特效：已关闭")
-        }
-
-        OutlinedButton(
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onChange(settings.copy(aodBurst = !settings.aodBurst)) },
-        ) {
-            Text(if (settings.aodBurst) "每次息屏自动高潮：开" else "每次息屏自动高潮：关")
-        }
-
-        OutlinedButton(
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { onChange(settings.copy(lyricEnabled = !settings.lyricEnabled)) },
-        ) {
-            Text(if (settings.lyricEnabled) "息屏歌词：开" else "息屏歌词：关")
-        }
-        OutlinedButton(
-            modifier = Modifier.fillMaxWidth(),
-            onClick = {
-                runCatching {
-                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                }
-            },
-        ) {
-            Text(if (lyricAccessOn) "歌词读取权限：已开启（通知使用权）" else "点此开启歌词读取权限（通知使用权）")
+            ChoiceChip(
+                label = if (imageBusy) "解析中…" else "图片",
+                selected = settings.preset.isBlank() && settings.imageData.isNotBlank(),
+                onClick = { if (!imageBusy) imagePicker.launch("image/*") },
+            )
+            ChoiceChip(
+                label = "文字 / 歌词",
+                selected = textMode,
+                onClick = { onChange(settings.copy(preset = "", imageData = "", imageAspect = 1f)) },
+            )
         }
         Text(
-            "多数播放器不会把歌词写进系统媒体信息；开启通知使用权后由 DozeBeat 读取播放器会话，缺歌词时自动按歌名联网匹配。",
+            when {
+                settings.preset.isNotBlank() -> "${ShapePresets.label(settings.preset)} · 3D 旋转动效，首次散开聚合后一直保持"
+                settings.imageData.isNotBlank() -> "图片轮廓粒子 · 首次散开聚合后一直保持"
+                else -> "自定义文字粒子 · 播放音乐时自动逐句显示歌词"
+            },
             fontSize = 12.sp,
-            color = Color(0xFF9E9E9E),
+            color = Color(0xFF8E94A3),
         )
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(modifier = Modifier.weight(1f), onClick = onApply) {
-                Text("下发到息屏")
-            }
-            OutlinedButton(onClick = onBurst) {
-                Text("高潮")
+        if (textMode) {
+            OutlinedTextField(
+                value = settings.text,
+                onValueChange = { v -> onChange(settings.copy(text = v.take(12))) },
+                label = { Text("息屏文字") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = settings.signature,
+                onValueChange = { v -> onChange(settings.copy(signature = v.take(20))) },
+                label = { Text("个性签名（可留空）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        SectionTitle("颜色")
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            EFFECT_COLORS.forEach { (c, name) ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(c))
+                            .border(
+                                width = if (c == settings.color) 3.dp else 1.dp,
+                                color = if (c == settings.color) Color.White else Color(0x33FFFFFF),
+                                shape = CircleShape,
+                            )
+                            .clickable { onChange(settings.copy(color = c)) },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(name, fontSize = 10.sp, color = if (c == settings.color) Color.White else Color(0xFF8E94A3))
+                }
             }
         }
 
-        OutlinedButton(
-            modifier = Modifier.fillMaxWidth(),
-            enabled = !snapshotBusy,
-            onClick = {
-                if (snapshotBusy) return@OutlinedButton
-                snapshotBusy = true
-                val snapshotSettings = settings
-                scope.launch {
-                    var file: File? = null
-                    var saved = false
-                    try {
-                        val bmp = EffectSnapshot.render(context, snapshotSettings)
-                        withContext(Dispatchers.IO) {
-                            saved = EffectSnapshot.saveToGallery(context, bmp) != null
-                            file = EffectSnapshot.saveShareFile(context, bmp)
-                        }
-                        bmp.recycle()
-                    } catch (_: Throwable) {
-                    }
-                    snapshotBusy = false
-                    val out = file
-                    if (out != null) {
-                        Toast.makeText(
-                            context,
-                            if (saved) "已保存到相册 Pictures/DozeBeat，可继续分享" else "效果图已生成，可分享",
-                            Toast.LENGTH_SHORT,
-                        ).show()
+        SectionTitle("粒子调节")
+        AppSlider(
+            title = "粒子数量",
+            valueText = "${settings.density}",
+            value = settings.density.toFloat(),
+            range = 300f..900f,
+            onChange = { onChange(settings.copy(density = it.toInt())) },
+        )
+        AppSlider(
+            title = "粒子大小",
+            valueText = String.format(Locale.US, "%.1fx", settings.particleSize),
+            value = settings.particleSize,
+            range = 0.7f..1.4f,
+            onChange = { onChange(settings.copy(particleSize = it)) },
+        )
+        AppSlider(
+            title = "粒子亮度",
+            valueText = "${(settings.brightness * 100).toInt()}%",
+            value = settings.brightness,
+            range = 0.6f..1.1f,
+            onChange = { onChange(settings.copy(brightness = it)) },
+        )
+        if (settings.preset.isNotBlank()) {
+            AppSlider(
+                title = "3D 旋转速度",
+                valueText = String.format(Locale.US, "%.1fx", settings.spinSpeed),
+                value = settings.spinSpeed,
+                range = 0.3f..1.8f,
+                onChange = { onChange(settings.copy(spinSpeed = it)) },
+            )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(modifier = Modifier.weight(1f), onClick = onReplay) {
+                Text("重播聚合动画")
+            }
+            OutlinedButton(
+                modifier = Modifier.weight(1f),
+                enabled = !snapshotBusy,
+                onClick = {
+                    if (snapshotBusy) return@OutlinedButton
+                    snapshotBusy = true
+                    val snapshotSettings = settings
+                    scope.launch {
+                        var file: File? = null
+                        var saved = false
                         try {
-                            val uri = FileProvider.getUriForFile(
-                                context, "io.github.wumisc.dozebeat.files", out)
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "image/png"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            val bmp = EffectSnapshot.render(context, snapshotSettings)
+                            withContext(Dispatchers.IO) {
+                                saved = EffectSnapshot.saveToGallery(context, bmp) != null
+                                file = EffectSnapshot.saveShareFile(context, bmp)
                             }
-                            context.startActivity(Intent.createChooser(send, "分享息屏效果图"))
+                            bmp.recycle()
                         } catch (_: Throwable) {
                         }
-                    } else {
-                        Toast.makeText(context, "生成效果图失败", Toast.LENGTH_SHORT).show()
+                        snapshotBusy = false
+                        val out = file
+                        if (out != null) {
+                            Toast.makeText(
+                                context,
+                                if (saved) "已保存到相册 Pictures/DozeBeat" else "效果图已生成",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            try {
+                                val uri = FileProvider.getUriForFile(
+                                    context, "io.github.wumisc.dozebeat.files", out)
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "image/png"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(send, "分享息屏效果图"))
+                            } catch (_: Throwable) {
+                            }
+                        } else {
+                            Toast.makeText(context, "生成效果图失败", Toast.LENGTH_SHORT).show()
+                        }
                     }
+                },
+            ) {
+                Text(if (snapshotBusy) "生成中…" else "效果图")
+            }
+        }
+        Text("修改会自动同步到息屏，无需手动下发；亮屏时不会显示，息屏后生效。", fontSize = 12.sp, color = Color(0xFF8E94A3))
+    }
+}
+
+@Composable
+private fun AodPage(
+    settings: EffectSettings,
+    bridge: ModuleServiceBridge.Snapshot,
+    injected: List<String>,
+    onChange: (EffectSettings) -> Unit,
+    onResetIntro: () -> Unit,
+) {
+    val context = LocalContext.current
+    var lyricAccessOn by remember { mutableStateOf(LyricAccessService.isEnabled(context)) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            lyricAccessOn = LyricAccessService.isEnabled(context)
+            delay(1000)
+        }
+    }
+    val active = bridge.connected && injected.isNotEmpty()
+    val description = when {
+        settings.preset.isNotBlank() -> ShapePresets.label(settings.preset)
+        settings.imageData.isNotBlank() -> "图片粒子"
+        else -> "文字 / 歌词粒子"
+    }
+
+    PageColumn {
+        Text("息屏显示", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101218))) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(9.dp).clip(CircleShape)
+                            .background(if (active) Color(0xFF66E28A) else Color(0xFFFFB74D)),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (active) "息屏特效服务运行中" else "等待模块启用或重启宿主",
+                        fontSize = 15.sp,
+                        color = Color.White,
+                    )
                 }
-            },
-        ) {
-            Text(if (snapshotBusy) "正在生成效果图…" else "生成息屏效果图 / 分享")
+                Text(
+                    if (active) "框架已连接，息屏时会自动显示粒子效果"
+                    else "请在 LSPosed 中启用 DozeBeat 并勾选 SystemUI 与息屏应用",
+                    fontSize = 12.sp,
+                    color = Color(0xFF8E94A3),
+                )
+                StatusRow(
+                    "当前效果",
+                    description,
+                    true,
+                )
+                StatusRow(
+                    "注入目标",
+                    if (bridge.targets.isEmpty()) "无"
+                    else bridge.targets.joinToString { "${it.process}(${it.state})" },
+                    bridge.targets.isNotEmpty(),
+                )
+            }
         }
 
+        SectionTitle("显示控制")
+        SwitchRow(
+            title = "息屏粒子特效",
+            desc = "关闭后息屏不显示任何粒子效果",
+            checked = settings.enabled,
+            onChange = { onChange(settings.copy(enabled = it)) },
+        )
+        SwitchRow(
+            title = "音乐歌词",
+            desc = "播放音乐时自动逐句粒子变形显示歌词",
+            checked = settings.lyricEnabled,
+            onChange = { onChange(settings.copy(lyricEnabled = it)) },
+        )
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF101218)),
+            modifier = Modifier.clickable {
+                runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            },
+        ) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("歌词读取权限", fontSize = 15.sp, color = Color.White, modifier = Modifier.weight(1f))
+                    Text(
+                        if (lyricAccessOn) "已开启" else "去开启",
+                        fontSize = 13.sp,
+                        color = if (lyricAccessOn) Color(0xFF66E28A) else Color(0xFF7FD8FF),
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "多数播放器不把歌词写进系统媒体信息；开启通知使用权后可读取播放器会话，缺歌词时自动按歌名匹配。",
+                    fontSize = 12.sp,
+                    color = Color(0xFF8E94A3),
+                )
+            }
+        }
+
+        SectionTitle("息屏行为")
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101218))) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("安全显示规则", fontSize = 14.sp, color = Color.White)
+                Text(
+                    "只在息屏 AOD 显示；亮屏、锁屏界面、通知到达时自动隐藏，不会遮挡状态栏。",
+                    fontSize = 12.sp,
+                    color = Color(0xFF8E94A3),
+                )
+                Text(
+                    "聚合动画只保留第一次：每个效果首次散开聚形后一直保持该形态，之后息屏直接显示成品。",
+                    fontSize = 12.sp,
+                    color = Color(0xFF8E94A3),
+                )
+            }
+        }
+        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onResetIntro) {
+            Text("清除入场记忆（下次息屏重新散开一次）")
+        }
         Text(
-            "下发只是把配置广播给已经注入的宿主，不重启 SystemUI；" +
-                "息屏后才会看到效果（亮屏时粒子层自动隐藏）。",
+            "如果希望当前就重新播放，请到「特效」页点「重播聚合动画」。",
             fontSize = 12.sp,
-            color = Color(0xFF9E9E9E),
-            lineHeight = 18.sp,
+            color = Color(0xFF8E94A3),
         )
     }
 }
 
 @Composable
-private fun EvidencePage(
-    events: List<ProbeReport.HookEvent>,
-    timeFmt: SimpleDateFormat,
+private fun SettingsPage(
+    bridge: ModuleServiceBridge.Snapshot,
+    injected: List<String>,
+    reloadResult: String?,
+    rootAvailable: Boolean?,
+    probeRunning: Boolean,
+    probeSummary: String?,
+    probeFile: File?,
     onCopyLog: () -> Unit,
+    onRunProbe: () -> Unit,
+    onExportProbe: () -> Unit,
+    onClearLayer: () -> Unit,
+    onRestartHosts: () -> Unit,
 ) {
-    PageColumn {
-        Text("hook 证据（${events.size} 条，2 秒自动刷新）", fontSize = 18.sp, color = Color.White)
+    val context = LocalContext.current
+    val version = remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "?"
+    }
+    var devOpen by remember { mutableStateOf(false) }
 
-        Button(modifier = Modifier.fillMaxWidth(), onClick = onCopyLog) {
-            Text("复制日志到剪贴板")
+    PageColumn {
+        Text("设置", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+
+        SectionTitle("关于")
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101218))) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("DozeBeat", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text("版本 $version", fontSize = 12.sp, color = Color(0xFF8E94A3))
+                Text("基于 LSPosed 的息屏 AOD 粒子特效模块，支持经典 3D 特效、图片粒子和歌词粒子。", fontSize = 12.sp, color = Color(0xFF8E94A3))
+            }
         }
-        Text(
-            "日志含框架状态、注入回执、宿主进程与最近事件，直接粘贴发回即可定位。",
-            fontSize = 12.sp,
-            color = Color(0xFF9E9E9E),
-        )
-        if (events.isEmpty()) {
-            Text(
-                "暂无事件。确认 LSPosed 里 DozeBeat 已启用、作用域包含 SystemUI 与万象息屏，" +
-                    "然后重启手机让宿主重新加载模块。",
-                fontSize = 13.sp,
-                color = Color(0xFF9E9E9E),
-            )
-        } else {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF121218))) {
-                Column(Modifier.padding(12.dp)) {
-                    events.asReversed().forEach { e ->
-                        Text(
-                            "${timeFmt.format(Date(e.ts))} [${e.process}] ${e.event}",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = Color(0xFF80CBC4),
-                        )
-                        if (e.detail.isNotBlank()) {
-                            Text(
-                                e.detail.take(320),
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = Color(0xFF757575),
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                    }
+
+        SectionTitle("反馈")
+        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onCopyLog) {
+            Text("复制日志（反馈问题时发送）")
+        }
+
+        SectionTitle("高级")
+        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { devOpen = !devOpen }) {
+            Text(if (devOpen) "收起开发者选项" else "展开开发者选项")
+        }
+        if (devOpen) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101218))) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusRow("libxposed", if (bridge.connected) "${bridge.framework} · API ${bridge.apiVersion}" else "未连接", bridge.connected)
+                    StatusRow("作用域", bridge.scope.joinToString(", ").ifEmpty { "未读取到" }, bridge.scope.isNotEmpty())
+                    StatusRow("注入回执", injected.size.toString() + " 个宿主", injected.isNotEmpty())
+                    StatusRow(
+                        "root",
+                        when (rootAvailable) { true -> "可用"; false -> "不可用"; else -> "检测中…" },
+                        rootAvailable == true,
+                    )
+                }
+            }
+            Button(modifier = Modifier.fillMaxWidth(), enabled = !probeRunning, onClick = onRunProbe) {
+                Text(if (probeRunning) "探针运行中…" else "运行诊断探针")
+            }
+            if (probeFile != null) {
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onExportProbe) {
+                    Text("导出 probe.json")
+                }
+            }
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onClearLayer) {
+                Text("立即清除息屏特效层")
+            }
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onRestartHosts) {
+                Text("重启宿主进程（root）")
+            }
+            reloadResult?.let {
+                Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF80CBC4))
+            }
+            probeSummary?.let {
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0B0D12))) {
+                    Text(
+                        it,
+                        modifier = Modifier.padding(12.dp),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color(0xFFE0E0E0),
+                    )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (selected) Color(0xFF7FD8FF) else Color(0xFF161922),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            if (selected) Color.Transparent else Color(0x22FFFFFF),
+        ),
+        modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick),
+    ) {
         Text(
-            "只看三件事：出现 attach、没有 fuse_blown、亮屏后出现 detach 或测试层隐藏。",
-            fontSize = 12.sp,
-            color = Color(0xFF9E9E9E),
+            label,
+            fontSize = 13.sp,
+            color = if (selected) Color(0xFF061018) else Color(0xFFDCE2EE),
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
         )
     }
 }
 
 @Composable
-private fun GuidePage() {
-    PageColumn {
-        Text("M0 通过标准", fontSize = 18.sp, color = Color(0xFFFFB74D))
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1500))) {
-            Text(
-                "1. 开启系统息屏显示，息屏后 AOD 顶部出现测试线\n" +
-                    "2. 亮屏 / 解锁后测试线立即消失，无残影\n" +
-                    "3. 触摸、指纹、相机、来电全部不受影响\n" +
-                    "4. hook 证据出现 attach 且无 fuse_blown\n" +
-                    "5. 运行探针，把 probe.json 导出发回",
-                modifier = Modifier.padding(12.dp),
-                fontSize = 13.sp,
-                color = Color(0xFFE0E0E0),
-                lineHeight = 20.sp,
-            )
+private fun SectionTitle(text: String) {
+    Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFB8C0D0))
+}
+
+@Composable
+private fun SwitchRow(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101218))) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 15.sp, color = Color.White)
+                Spacer(Modifier.height(2.dp))
+                Text(desc, fontSize = 12.sp, color = Color(0xFF8E94A3))
+            }
+            Spacer(Modifier.width(10.dp))
+            Switch(checked = checked, onCheckedChange = onChange)
         }
+    }
+}
 
-        Text("热加载怎么用", fontSize = 18.sp, color = Color.White)
-        Text(
-            "改颜色 / 显隐后点「热重载注入」，SystemUI 里的测试层会立即变色，不重启。" +
-                "模块 APK 升级时框架还会自动热重载（module.prop 里 autoHotReload=true）。",
-            fontSize = 13.sp,
-            color = Color(0xFFBDBDBD),
-            lineHeight = 20.sp,
-        )
-
-        Text("失败时", fontSize = 18.sp, color = Color.White)
-        Text(
-            "框架未连接：确认 LSPosed 在运行、模块已启用；\n" +
-                "有框架但无目标：先打开一次息屏，或手动在作用域里补 com.miui.aod；\n" +
-                "有 attach 但看不到线：换颜色/加粗，再把 probe.json 发回；\n" +
-                "SystemUI 异常重启：LSPosed 会进安全模式，停用后把日志发回。",
-            fontSize = 13.sp,
-            color = Color(0xFFBDBDBD),
-            lineHeight = 20.sp,
+@Composable
+private fun AppSlider(
+    title: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit,
+) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, fontSize = 13.sp, color = Color(0xFFC7CEDD), modifier = Modifier.weight(1f))
+            Text(valueText, fontSize = 12.sp, color = Color(0xFF7FD8FF))
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
         )
     }
 }
@@ -796,7 +763,7 @@ private fun PageColumn(content: @Composable androidx.compose.foundation.layout.C
 @Composable
 private fun StatusRow(label: String, value: String, good: Boolean) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, fontSize = 13.sp, color = Color(0xFF9E9E9E))
+        Text(label, fontSize = 13.sp, color = Color(0xFF8E94A3))
         Text(
             value,
             fontSize = 13.sp,

@@ -1430,6 +1430,10 @@ public final class AodProbeHook {
                                 intent.getStringExtra("title"));
                         return;
                     }
+                    if (intent.getBooleanExtra("resetIntro", false)) {
+                        AodEffectView.resetIntroMemory();
+                        return;
+                    }
                     if (HIDE_ACTION.equals(intent.getAction())) {
                         // 急停：把已经挂上的层从窗口里摘掉，不依赖宿主重启
                         for (WeakReference<View> ref : new ArrayList<>(LAYERS)) {
