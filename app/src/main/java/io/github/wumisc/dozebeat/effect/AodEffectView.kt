@@ -32,7 +32,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 38
+        const val BUILD_TAG = 39
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -57,6 +57,7 @@ class AodEffectView @JvmOverloads constructor(
         }
 
         private const val FRAME_MS = 1000L / 9L
+        private const val PRESET_FRAME_MS = 1000L / 12L
         private const val STAR_MS = 1200L
         private const val MORPH_MS = 1300L
         private const val LYRIC_MORPH_MS = 420L
@@ -139,6 +140,13 @@ class AodEffectView @JvmOverloads constructor(
     private var presetKey = ""
     private var usePreset = false
     private var presetPoints: List<FloatArray> = emptyList()
+    private val projTmp = FloatArray(3)
+    private var pfCos = 1f
+    private var pfSin = 0f
+    private var pfScale = 1f
+    private var pfHalf = 100f
+    private var pfCx = 0f
+    private var pfCy = 0f
 
     private var animStart = 0L
     private var lyricMorphStart = 0L
@@ -164,7 +172,7 @@ class AodEffectView @JvmOverloads constructor(
 
     /** 入场、聚字、歌词变形阶段回到 9fps；空闲后逐级降到 1fps */
     private fun frameInterval(now: Long): Long {
-        if (usePreset) return FRAME_MS
+        if (usePreset) return PRESET_FRAME_MS
         if (now - animStart < STAR_MS + MORPH_MS + 150L) return FRAME_MS
         if (lyricMorphStart > 0L && now - lyricMorphStart < LYRIC_MORPH_MS + 200L) return FRAME_MS
         if (loopScatterStart > 0L) return FRAME_MS
@@ -203,7 +211,9 @@ class AodEffectView @JvmOverloads constructor(
             val half = minOf(w * 0.30f, h * 0.40f)
             val cy = h * 0.44f
             val top = (cy - half - 36f).toInt().coerceIn(0, h - 1)
-            val bottom = (cy + half + 36f).toInt().coerceIn(top + 1, h)
+            var bottomF = cy + half + 36f
+            if (signature.isNotBlank()) bottomF = maxOf(bottomF, h * 0.72f)
+            val bottom = bottomF.toInt().coerceIn(top + 1, h)
             return android.graphics.Rect(0, top, w, bottom)
         }
         val top = (h * 0.42f).toInt()
@@ -495,6 +505,7 @@ class AodEffectView @JvmOverloads constructor(
 
         val w = width.toFloat()
         val h = height.toFloat()
+        if (usePreset) preparePresetFrame(now, w, h)
         val t = (now - animStart).coerceAtLeast(0L)
         val starEnd = STAR_MS
         val morphEnd = STAR_MS + MORPH_MS
@@ -524,10 +535,12 @@ class AodEffectView @JvmOverloads constructor(
         particles.forEachIndexed { idx, p ->
             var targetX = p.tx * w
             var targetY = p.ty * h
+            var depthBoost = 1f
             if (usePreset && idx < presetPoints.size) {
-                val sim = projectPresetPoint(presetPoints[idx], now, w, h)
-                targetX = sim[0]
-                targetY = sim[1]
+                projectPresetPoint(presetPoints[idx], projTmp)
+                targetX = projTmp[0]
+                targetY = projTmp[1]
+                depthBoost = 0.70f + 0.30f * projTmp[2]
                 p.tx = targetX / w
                 p.ty = targetY / h
             }
@@ -578,7 +591,7 @@ class AodEffectView @JvmOverloads constructor(
                     y = targetY + cos(now / 2500f + p.phase) * 0.65f
                     val breath = 0.93f + 0.07f * sin(now / 1800f)
                     val tw = sin(now / 1300f + p.phase * 1.63f)
-                    alpha = ((208 + 36 * tw) * breath).toInt()
+                    alpha = ((208 + 36 * tw) * breath * depthBoost).toInt()
                 }
             }
             p.curX = x / w
@@ -725,21 +738,19 @@ class AodEffectView @JvmOverloads constructor(
         if (presetPoints.isEmpty()) presetPoints = ShapePresets.build(presetKey, density)
         if (presetPoints.isEmpty()) return
         val now = SystemClock.elapsedRealtime()
+        preparePresetFrame(now, w.toFloat(), h.toFloat())
+        val tmp = FloatArray(3)
         val pts = ArrayList<Pair<Float, Float>>(presetPoints.size)
         for (pt in presetPoints) {
-            val sim = projectPresetPoint(pt, now, w.toFloat(), h.toFloat())
-            pts.add((sim[0] / w) to (sim[1] / h))
+            projectPresetPoint(pt, tmp)
+            pts.add((tmp[0] / w) to (tmp[1] / h))
         }
         applyTargets(pts, "preset:" + presetKey, intro, lyricMorph = !intro, quiet = quiet)
     }
 
-    /** 3D 点云 → 屏幕像素：绕 Y 轴旋转 + 轻微透视，爱心带心跳、烟花带脉冲 */
-    private fun projectPresetPoint(pt: FloatArray, now: Long, w: Float, h: Float): FloatArray {
+    /** 每帧只算一次旋转角/缩放/投影中心，避免每粒子重复三角函数与临时数组分配 */
+    private fun preparePresetFrame(now: Long, w: Float, h: Float) {
         val t = now / 1000f
-        var x = pt[0]
-        var y = pt[1]
-        var z = pt[2]
-        var scale = 1f
         val ang = when (presetKey) {
             ShapePresets.HEART -> sin(t * 0.85f) * 0.62f
             ShapePresets.FIREWORKS -> t * 0.22f
@@ -747,23 +758,34 @@ class AodEffectView @JvmOverloads constructor(
             ShapePresets.PLANET -> t * 0.46f
             else -> t * 0.50f
         }
+        var scale = 1f
         when (presetKey) {
-            ShapePresets.HEART -> scale = 1f + 0.05f * sin(t * 3.4f).coerceAtLeast(-1f).let { it * it * it + it * 0.4f }
+            ShapePresets.HEART -> {
+                val s = sin(t * 3.4f)
+                scale = 1f + 0.05f * (s * s * s + s * 0.4f)
+            }
             ShapePresets.FIREWORKS -> scale = 0.84f + 0.17f * sin(t * 1.9f)
             else -> {}
         }
-        val ca = cos(ang)
-        val sa = sin(ang)
-        val rx = x * ca + z * sa
-        val rz = -x * sa + z * ca
+        pfCos = cos(ang)
+        pfSin = sin(ang)
+        pfScale = scale
+        pfHalf = minOf(w * 0.30f, h * 0.40f)
+        pfCx = w * 0.5f
+        pfCy = h * 0.44f
+    }
+
+    /** 3D 点云 → 屏幕像素：绕 Y 轴旋转 + 轻微透视；out[2] 输出前后深度（0 后 → 1 前） */
+    private fun projectPresetPoint(pt: FloatArray, out: FloatArray) {
+        val x = pt[0]
+        val y = pt[1]
+        val z = pt[2]
+        val rx = x * pfCos + z * pfSin
+        val rz = -x * pfSin + z * pfCos
         val persp = 1f / (1f + rz * 0.14f)
-        val half = minOf(w * 0.30f, h * 0.40f)
-        val cx = w * 0.5f
-        val cy = h * 0.44f
-        return floatArrayOf(
-            cx + rx * scale * persp * half,
-            cy - y * scale * persp * half,
-        )
+        out[0] = pfCx + rx * pfScale * persp * pfHalf
+        out[1] = pfCy - y * pfScale * persp * pfHalf
+        out[2] = ((rz + 1.1f) / 2.2f).coerceIn(0f, 1f)
     }
 
     /** 图片粒子模式：把图片轮廓点映射到主文字位置（居中、保持原比例，不压住下方签名） */
