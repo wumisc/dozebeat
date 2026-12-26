@@ -5,7 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.View
@@ -32,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 39
+        const val BUILD_TAG = 40
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -64,6 +67,8 @@ class AodEffectView @JvmOverloads constructor(
         private const val FADE_MS = 300L
         private const val HOLD_LOOP_MS = 1600L
         private const val SCATTER_MS = 800L
+        /** 记录"当前特效第一次满天星散开动画是否已播放过"（同进程跨 AOD 视图实例共享） */
+        private const val PROP_INTRO_KEY = "dozebeat.intro.key"
 
         /** 主文字基线（无指纹后固定屏幕比例，签名在其下方） */
         private const val TEXT_BASE_Y_FRAC = 0.56f
@@ -89,6 +94,10 @@ class AodEffectView @JvmOverloads constructor(
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
+    private val boldTypeface = Typeface.create("sans-serif", Typeface.BOLD)
+    private val sigTypeface = Typeface.create("sans-serif-light", Typeface.ITALIC)
+    private val nextTypeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+    private val infoPaintBaseTypeface = Typeface.create("sans-serif", Typeface.NORMAL)
 
     private class Particle {
         /** 目标字形点（归一化） */
@@ -139,6 +148,9 @@ class AodEffectView @JvmOverloads constructor(
     private var useImage = false
     private var presetKey = ""
     private var usePreset = false
+    private var introKey = ""
+    private var introInstant = false
+    private var pendingInstant = false
     private var presetPoints: List<FloatArray> = emptyList()
     private val projTmp = FloatArray(3)
     private var pfCos = 1f
@@ -160,13 +172,26 @@ class AodEffectView @JvmOverloads constructor(
     private var firstFrameSeen = false
     private var frameCount = 0
     private var frameWindowStart = 0L
+    private var nextTickAt = 0L
+    private val tmpRect = Rect()
+    private val batchCounts = IntArray(3)
+    private var glyphBmp: Bitmap? = null
+    private var sampleRow = IntArray(0)
+
+    // 歌词在后台线程读媒体会话，避免 binder 卡住主线程导致动画停住
+    private var lyricPoller: HandlerThread? = null
+    @Volatile private var lyricSnap: LyricSource.Snapshot? = null
+    @Volatile private var lyricDiagStr = ""
 
     private val ticker = object : Runnable {
         override fun run() {
             if (!running) return
             invalidateDirty()
             val now = SystemClock.elapsedRealtime()
-            postDelayed(this, frameInterval(now))
+            val iv = frameInterval(now)
+            // 固定节拍调度；如果主线程偶发卡顿，跳过欠下的帧而不是连续补帧造成二次卡顿
+            nextTickAt = if (nextTickAt == 0L || now - nextTickAt > iv * 4) now + iv else nextTickAt + iv
+            postDelayed(this, (nextTickAt - now).coerceAtLeast(12L))
         }
     }
 
@@ -191,6 +216,7 @@ class AodEffectView @JvmOverloads constructor(
             return
         }
         removeCallbacks(ticker)
+        nextTickAt = SystemClock.elapsedRealtime() + FRAME_MS
         postDelayed(ticker, FRAME_MS)
     }
 
@@ -199,7 +225,7 @@ class AodEffectView @JvmOverloads constructor(
         if (r == null) invalidate() else invalidate(r.left, r.top, r.right, r.bottom)
     }
 
-    private fun dirtyRect(): android.graphics.Rect? {
+    private fun dirtyRect(): Rect? {
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return null
@@ -214,11 +240,13 @@ class AodEffectView @JvmOverloads constructor(
             var bottomF = cy + half + 36f
             if (signature.isNotBlank()) bottomF = maxOf(bottomF, h * 0.72f)
             val bottom = bottomF.toInt().coerceIn(top + 1, h)
-            return android.graphics.Rect(0, top, w, bottom)
+            tmpRect.set(0, top, w, bottom)
+            return tmpRect
         }
         val top = (h * 0.42f).toInt()
         val bottom = (h * 0.78f).toInt().coerceAtLeast(top + 1)
-        return android.graphics.Rect(0, top, w, bottom)
+        tmpRect.set(0, top, w, bottom)
+        return tmpRect
     }
 
     init {
@@ -294,20 +322,10 @@ class AodEffectView @JvmOverloads constructor(
         presetPoints = if (usePreset) ShapePresets.build(newPreset, density) else emptyList()
         useImage = !usePreset && newImageData.isNotBlank()
         aodBurst = settings.aodBurst
-        if (!aodBurstSynced || aodBurst != lastAodBurstSetting) {
-            val wasLoop = loopBurst
-            aodBurstSynced = true
-            lastAodBurstSetting = aodBurst
-            loopBurst = aodBurst
-            loopScatterStart = 0L
-            if (wasLoop && !aodBurst) {
-                val target = if (useImage) "" else displayText()
-                if (width > 0 && height > 0 && particles.isNotEmpty()) {
-                    if (useImage) morphToImage(intro = false, quiet = true) else morphTo(target, intro = false, quiet = true)
-                }
-            }
-        }
+        loopBurst = false
+        loopScatterStart = 0L
         if (lyricEnabled && lyricSource == null) lyricSource = LyricSource(context.applicationContext)
+        if (lyricEnabled) startLyricPoller() else { stopLyricPoller(); lyricSnap = null }
         batchHi.color = color
         batchMid.color = color
         batchLow.color = color
@@ -316,7 +334,18 @@ class AodEffectView @JvmOverloads constructor(
             lyricLine = ""
             lyricNext = ""
         }
-        val needRestart = modeChanged || textChanged || densityChanged || imageChanged || presetChanged || wasImage != useImage
+        val newIntroKey = when {
+            usePreset -> "preset:" + presetKey + ":" + density
+            useImage -> "image:" + newImageData.hashCode() + ":" + density
+            else -> "text:" + mode + ":" + userText + "|" + signature + ":" + density
+        }
+        val introAlreadyPlayed = runCatching {
+            System.getProperty(PROP_INTRO_KEY)
+        }.getOrNull() == newIntroKey
+        val keyChanged = introKey != newIntroKey
+        introKey = newIntroKey
+        introInstant = introAlreadyPlayed
+        val needRestart = modeChanged || textChanged || densityChanged || imageChanged || presetChanged || wasImage != useImage || keyChanged
         if (needRestart) {
             if (usePreset || useImage) {
                 lyricActive = false
@@ -331,10 +360,11 @@ class AodEffectView @JvmOverloads constructor(
         invalidate()
     }
 
-    /** 高潮：满天星 → 聚字 → 保持 → 散回星点 → 再聚字，持续循环直到息屏结束/黑屏 */
+    /** 高潮：满天星 → 聚成目标图形后一直保持，直到本次息屏结束；下次息屏再从星点重新聚形 */
     fun burst() {
-        loopBurst = true
+        loopBurst = false
         loopScatterStart = 0L
+        introInstant = false
         val target = if (usePreset || useImage) "" else if (lyricEnabled && lyricActive && lyricLine.isNotBlank()) lyricLine else userText
         restartIntro(target)
         ensureTicker()
@@ -348,6 +378,7 @@ class AodEffectView @JvmOverloads constructor(
         builtHeight = 0
         builtText = ""
         pendingRestart = true
+        pendingInstant = introInstant
         presetText = target
         lyricMorphStart = 0L
         loopScatterStart = 0L
@@ -368,11 +399,13 @@ class AodEffectView @JvmOverloads constructor(
         if (running) return
         running = true
         setLayerType(android.view.View.LAYER_TYPE_NONE, null)
+        nextTickAt = SystemClock.elapsedRealtime() + FRAME_MS
         postDelayed(ticker, FRAME_MS)
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (lyricEnabled) startLyricPoller()
         animStart = SystemClock.elapsedRealtime()
         lastMorphAt = animStart
         pendingRestart = true
@@ -383,20 +416,37 @@ class AodEffectView @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         running = false
         removeCallbacks(ticker)
+        stopLyricPoller()
+        runCatching { glyphBmp?.recycle() }
+        glyphBmp = null
         super.onDetachedFromWindow()
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
         if (visibility == VISIBLE) {
+            // 同一特效只有第一次进入 AOD 播放满天星散开；之后再次息屏直接保持 3D 形态
+            val played = introKey.isNotBlank() && runCatching {
+                System.getProperty(PROP_INTRO_KEY)
+            }.getOrNull() == introKey
+            particles.clear()
+            fading.clear()
+            builtWidth = 0
+            builtHeight = 0
+            builtText = ""
+            loopScatterStart = 0L
+            lyricMorphStart = 0L
             animStart = SystemClock.elapsedRealtime()
             lastMorphAt = animStart
             pendingRestart = true
+            pendingInstant = played
+            if (lyricEnabled) startLyricPoller()
             ensureTicker()
             kick()
         } else {
             running = false
             removeCallbacks(ticker)
+            stopLyricPoller()
         }
     }
 
@@ -460,18 +510,27 @@ class AodEffectView @JvmOverloads constructor(
         // 先按当前状态完成入场/重启，再同步歌词，避免首帧歌词刚建好又被 presetText（用户文字）覆盖
         if (pendingRestart) {
             pendingRestart = false
+            val instant = pendingInstant
+            pendingInstant = false
             val target = presetText.ifBlank { displayText() }
             presetText = ""
+            if (!instant && introKey.isNotBlank()) {
+                runCatching { System.setProperty(PROP_INTRO_KEY, introKey) }
+            }
             when {
-                usePreset -> morphToPreset(intro = true)
-                useImage -> morphToImage(intro = true)
-                else -> morphTo(target, intro = true)
+                usePreset -> morphToPreset(intro = true, instant = instant)
+                useImage -> morphToImage(intro = true, instant = instant)
+                else -> morphTo(target, intro = true, instant = instant)
             }
         } else if (particles.isEmpty()) {
+            val instant = introInstant
+            if (!instant && introKey.isNotBlank()) {
+                runCatching { System.setProperty(PROP_INTRO_KEY, introKey) }
+            }
             when {
-                usePreset -> morphToPreset(intro = true)
-                useImage -> morphToImage(intro = true)
-                else -> morphTo(displayText(), intro = true)
+                usePreset -> morphToPreset(intro = true, instant = instant)
+                useImage -> morphToImage(intro = true, instant = instant)
+                else -> morphTo(displayText(), intro = true, instant = instant)
             }
         }
 
@@ -480,24 +539,6 @@ class AodEffectView @JvmOverloads constructor(
         if (particles.isEmpty()) return
 
         val now = SystemClock.elapsedRealtime()
-        // 高潮循环：保持一段时间后散成新的星点，散完自动重新聚字，直到黑屏/息屏结束
-        if (loopBurst && !snapshotMode) {
-            // 旧一轮散开动作已结束 → 重新从星点聚字
-            if (loopScatterStart > 0L && now - loopScatterStart >= SCATTER_MS) {
-                loopScatterStart = 0L
-                when {
-                    usePreset -> morphToPreset(intro = true, quiet = true)
-                    useImage -> morphToImage(intro = true, quiet = true)
-                    else -> morphTo(displayText(), intro = true, quiet = true)
-                }
-            }
-            // 保持阶段结束 → 散开成新的星点
-            val morphBusy = now - animStart < STAR_MS + MORPH_MS + 100L ||
-                    (lyricMorphStart > 0L && now - lyricMorphStart < LYRIC_MORPH_MS + 120L)
-            if (loopScatterStart == 0L && !morphBusy && now - loopCycleStart >= loopPhaseMs + HOLD_LOOP_MS) {
-                startLoopScatter(now)
-            }
-        }
         if (now - lastBurnShift > 60_000L) {
             lastBurnShift = now
             burnOffsetY = ((now / 60_000L) % 3 - 1) * 1.5f
@@ -513,24 +554,9 @@ class AodEffectView @JvmOverloads constructor(
         canvas.save()
         canvas.translate(0f, burnOffsetY)
 
-        var cntHi = 0
-        var cntMid = 0
-        var cntLow = 0
-        val local = { x: Float, y: Float, alpha: Int ->
-            val a = alpha.coerceIn(0, 250)
-            val idx = when {
-                a >= 195 -> 0
-                a >= 115 -> 1
-                else -> 2
-            }
-            val arr = if (idx == 0) ptsHi else if (idx == 1) ptsMid else ptsLow
-            val at = (if (idx == 0) cntHi else if (idx == 1) cntMid else cntLow) * 2
-            if (at + 1 < arr.size) {
-                arr[at] = x
-                arr[at + 1] = y
-                if (idx == 0) cntHi++ else if (idx == 1) cntMid++ else cntLow++
-            }
-        }
+        batchCounts[0] = 0
+        batchCounts[1] = 0
+        batchCounts[2] = 0
 
         particles.forEachIndexed { idx, p ->
             var targetX = p.tx * w
@@ -596,7 +622,7 @@ class AodEffectView @JvmOverloads constructor(
             }
             p.curX = x / w
             p.curY = y / h
-            local(x, y, alpha)
+            addPoint(x, y, alpha)
         }
 
         // 歌词变短时多出来的粒子：向外飘散淡出，不突然消失
@@ -608,11 +634,14 @@ class AodEffectView @JvmOverloads constructor(
                 fading.forEach { p ->
                     val x = p.fromX * w + sin(now / 420f + p.phase) * 18f * prog
                     val y = p.fromY * h + cos(now / 500f + p.phase) * 12f * prog
-                    local(x, y, (170 * (1f - prog)).toInt())
+                    addPoint(x, y, (170 * (1f - prog)).toInt())
                 }
             }
         }
 
+        val cntHi = batchCounts[0]
+        val cntMid = batchCounts[1]
+        val cntLow = batchCounts[2]
         if (cntHi > 0) canvas.drawPoints(ptsHi, 0, cntHi * 2, batchHi)
         if (cntMid > 0) canvas.drawPoints(ptsMid, 0, cntMid * 2, batchMid)
         if (cntLow > 0) canvas.drawPoints(ptsLow, 0, cntLow * 2, batchLow)
@@ -621,6 +650,55 @@ class AodEffectView @JvmOverloads constructor(
         drawNextLyric(canvas, w, h)
 
         canvas.restore()
+    }
+
+    private fun addPoint(x: Float, y: Float, alpha: Int) {
+        val a = alpha.coerceIn(0, 250)
+        val idx = when {
+            a >= 195 -> 0
+            a >= 115 -> 1
+            else -> 2
+        }
+        val arr = if (idx == 0) ptsHi else if (idx == 1) ptsMid else ptsLow
+        val at = batchCounts[idx] * 2
+        if (at + 1 < arr.size) {
+            arr[at] = x
+            arr[at + 1] = y
+            batchCounts[idx]++
+        }
+    }
+
+    private fun startLyricPoller() {
+        if (lyricPoller != null || lyricSource == null) return
+        val t = HandlerThread("dozebeat-lyric")
+        t.start()
+        lyricPoller = t
+        val h = Handler(t.looper)
+        val task = object : Runnable {
+            override fun run() {
+                if (lyricPoller == null) return
+                val prev = lyricSnap
+                val snap = runCatching { lyricSource?.snapshot() }.getOrNull()
+                lyricSnap = snap
+                lyricDiagStr = lyricSource?.lastDiag ?: ""
+                if (snap?.current != prev?.current || snap?.next != prev?.next) {
+                    post {
+                        if (running || isAttachedToWindow) {
+                            kick()
+                            invalidateDirty()
+                        }
+                    }
+                }
+                if (lyricPoller != null) h.postDelayed(this, 250L)
+            }
+        }
+        h.post(task)
+    }
+
+    private fun stopLyricPoller() {
+        val t = lyricPoller ?: return
+        lyricPoller = null
+        runCatching { t.quitSafely() }
     }
 
     private fun startLoopScatter(now: Long) {
@@ -646,7 +724,7 @@ class AodEffectView @JvmOverloads constructor(
         val partial = body.substring(0, shown)
         val size = h * 0.022f
         val y = h * SIGNATURE_Y_FRAC + sin(t / 900f) * 1.2f
-        infoPaint.typeface = Typeface.create("sans-serif-light", Typeface.ITALIC)
+        infoPaint.typeface = sigTypeface
         infoPaint.textSize = size
         infoPaint.color = color
         infoPaint.alpha = 45
@@ -662,7 +740,7 @@ class AodEffectView @JvmOverloads constructor(
                 w / 2f + tw / 2f + 6f + size * 0.42f, y + size * 0.1f, infoPaint,
             )
         }
-        infoPaint.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        infoPaint.typeface = infoPaintBaseTypeface
     }
 
     private fun drawNextLyric(canvas: Canvas, w: Float, h: Float) {
@@ -670,7 +748,7 @@ class AodEffectView @JvmOverloads constructor(
         infoPaint.color = color
         infoPaint.alpha = 95
         infoPaint.textSize = h * 0.021f
-        infoPaint.typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        infoPaint.typeface = nextTypeface
         canvas.drawText(lyricNext.take(30), w / 2f, h * NEXT_LYRIC_Y_FRAC, infoPaint)
     }
 
@@ -680,12 +758,12 @@ class AodEffectView @JvmOverloads constructor(
      */
     private fun syncLyric() {
         if (!lyricEnabled || useImage || usePreset) return
-        val snap = runCatching { lyricSource?.snapshot() }.getOrNull()
+        val snap = lyricSnap
         val nowL = SystemClock.elapsedRealtime()
         if (snap == null || snap.current.isBlank()) {
             if (nowL - lastLyricDiagAt > 5000L) {
                 lastLyricDiagAt = nowL
-                emitTrace("lyric_diag=" + (lyricSource?.lastDiag ?: "no_source"))
+                emitTrace("lyric_diag=" + lyricDiagStr.ifBlank { "no_source" })
             }
             if (lyricActive) {
                 // 短暂读不到（换句/刷新/服务短暂空推）先保留当前句，避免闪回用户文字
@@ -721,17 +799,17 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     /** 把新文本采样成粒子目标；intro=true 从星星飞入，否则从粒子当前帧位置变形过去 */
-    private fun morphTo(newText: String, intro: Boolean, quiet: Boolean = false) {
+    private fun morphTo(newText: String, intro: Boolean, quiet: Boolean = false, instant: Boolean = false) {
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
         val pts = sampleGlyphs(newText, w, h)
         if (pts.isEmpty()) return
-        applyTargets(pts, newText, intro, lyricMorph = !intro, quiet = quiet)
+        applyTargets(pts, newText, intro, lyricMorph = !intro, quiet = quiet, instant = instant)
     }
 
     /** 经典粒子特效：生成 3D 点云，渲染时每帧旋转/投影 */
-    private fun morphToPreset(intro: Boolean, quiet: Boolean = false) {
+    private fun morphToPreset(intro: Boolean, quiet: Boolean = false, instant: Boolean = false) {
         val w = width
         val h = height
         if (w <= 0 || h <= 0 || !usePreset) return
@@ -745,7 +823,7 @@ class AodEffectView @JvmOverloads constructor(
             projectPresetPoint(pt, tmp)
             pts.add((tmp[0] / w) to (tmp[1] / h))
         }
-        applyTargets(pts, "preset:" + presetKey, intro, lyricMorph = !intro, quiet = quiet)
+        applyTargets(pts, "preset:" + presetKey, intro, lyricMorph = !intro, quiet = quiet, instant = instant)
     }
 
     /** 每帧只算一次旋转角/缩放/投影中心，避免每粒子重复三角函数与临时数组分配 */
@@ -789,7 +867,7 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     /** 图片粒子模式：把图片轮廓点映射到主文字位置（居中、保持原比例，不压住下方签名） */
-    private fun morphToImage(intro: Boolean, quiet: Boolean = false) {
+    private fun morphToImage(intro: Boolean, quiet: Boolean = false, instant: Boolean = false) {
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
@@ -809,7 +887,7 @@ class AodEffectView @JvmOverloads constructor(
         val pts = raw.map { (nx, ny) ->
             ((cx + (nx - 0.5f) * bw) / w) to ((cy + (ny - 0.5f) * bh) / h)
         }
-        applyTargets(pts, "image", intro, lyricMorph = !intro, quiet = quiet)
+        applyTargets(pts, "image", intro, lyricMorph = !intro, quiet = quiet, instant = instant)
     }
 
     private fun parseImagePoints(data: String): List<Pair<Float, Float>> {
@@ -826,7 +904,7 @@ class AodEffectView @JvmOverloads constructor(
         return out
     }
 
-    private fun applyTargets(pts: List<Pair<Float, Float>>, label: String, intro: Boolean, lyricMorph: Boolean, quiet: Boolean = false) {
+    private fun applyTargets(pts: List<Pair<Float, Float>>, label: String, intro: Boolean, lyricMorph: Boolean, quiet: Boolean = false, instant: Boolean = false) {
         val w = width
         val h = height
         val now = SystemClock.elapsedRealtime()
@@ -879,8 +957,15 @@ class AodEffectView @JvmOverloads constructor(
         loopPhaseMs = if (intro) STAR_MS + MORPH_MS else LYRIC_MORPH_MS
         loopScatterStart = 0L
         if (intro) {
-            animStart = now
-            lyricMorphStart = 0L
+            if (instant) {
+                // 直接呈现已聚合完成的状态（后续息屏不再散开）
+                animStart = now - STAR_MS - MORPH_MS - 4000L
+                lyricMorphStart = 0L
+                lastMorphAt = animStart
+            } else {
+                animStart = now
+                lyricMorphStart = 0L
+            }
         } else {
             lyricMorphStart = now
             if (animStart == 0L) animStart = now - STAR_MS - MORPH_MS
@@ -898,7 +983,7 @@ class AodEffectView @JvmOverloads constructor(
         var size = minOf(w * 0.86f / (body.length.coerceAtLeast(1) * 1.04f), h * 0.118f)
         maskPaint.textSize = size
         maskPaint.textAlign = Paint.Align.CENTER
-        maskPaint.typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        maskPaint.typeface = boldTypeface
         var guard = 0
         while (maskPaint.measureText(body) > w * 0.88f && guard++ < 10) {
             size *= 0.94f
@@ -911,32 +996,28 @@ class AodEffectView @JvmOverloads constructor(
 
         val maxPts = (density * 1.4f).toInt().coerceIn(380, 1300)
         var pts: List<Pair<Float, Float>> = emptyList()
-        var bmp: Bitmap? = null
-        try {
-            bmp = try {
-                Bitmap.createBitmap(w, bandH, Bitmap.Config.ARGB_8888)
-            } catch (_: Throwable) {
-                Bitmap.createBitmap(w, bandH, Bitmap.Config.RGB_565)
-            }
-            val c = Canvas(bmp)
-            c.drawColor(Color.BLACK)
-            // maskPaint 始终白字不透明，避免上次绘制残留的色值/透明度把字形采样亮度压低
-            maskPaint.color = Color.WHITE
-            maskPaint.alpha = 255
-            maskPaint.textSize = size
-            c.drawText(body, w / 2f, baseline - bandTop, maskPaint)
+        // 复用采样位图与行缓存，避免每次换句分配 1MB+ 位图触发 GC 卡顿
+        var bmp = glyphBmp
+        if (bmp == null || bmp.isRecycled || bmp.width != w || bmp.height != bandH) {
+            runCatching { bmp?.recycle() }
+            bmp = runCatching { Bitmap.createBitmap(w, bandH, Bitmap.Config.RGB_565) }
+                .getOrElse { Bitmap.createBitmap(w, bandH, Bitmap.Config.ARGB_8888) }
+            glyphBmp = bmp
+        }
+        if (sampleRow.size != w) sampleRow = IntArray(w)
+        val c = Canvas(bmp)
+        c.drawColor(Color.BLACK)
+        // maskPaint 始终白字不透明，避免上次绘制残留的色值/透明度把字形采样亮度压低
+        maskPaint.color = Color.WHITE
+        maskPaint.alpha = 255
+        maskPaint.textSize = size
+        c.drawText(body, w / 2f, baseline - bandTop, maskPaint)
 
-            var grid = 2
-            while (grid <= 14) {
-                pts = sampleBand(bmp, w, bandH, grid, bandTop, h)
-                if (pts.size <= maxPts) break
-                grid++
-            }
-        } finally {
-            try {
-                bmp?.recycle()
-            } catch (_: Throwable) {
-            }
+        var grid = 2
+        while (grid <= 14) {
+            pts = sampleBand(bmp, w, bandH, grid, bandTop, h)
+            if (pts.size <= maxPts) break
+            grid++
         }
         if (pts.size > maxPts) {
             val step = (pts.size + maxPts - 1) / maxPts
@@ -954,7 +1035,7 @@ class AodEffectView @JvmOverloads constructor(
         screenH: Int,
     ): List<Pair<Float, Float>> {
         val out = ArrayList<Pair<Float, Float>>(2048)
-        val row = IntArray(w)
+        val row = sampleRow
         var y = 0
         while (y < bandH) {
             bmp.getPixels(row, 0, w, 0, y, w, 1)
