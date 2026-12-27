@@ -61,6 +61,8 @@ class LyricSource(private val context: Context) {
 
     private fun read(): Snapshot? {
         readPushed()?.let { return it }
+        // App 的通知使用权服务在持续心跳（即使当前没歌也是空句）时，直接信任它的结果，避免宿主每 250ms 再 binder 查一遍媒体会话
+        if (pushedFresh()) return null
         val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
         if (mgr == null) {
             lastDiag = "no MediaSessionManager"
@@ -82,16 +84,25 @@ class LyricSource(private val context: Context) {
         return readController(controller)
     }
 
+    private fun pushedProp(): String? = runCatching {
+        System.getProperty("dozebeat.cfg." + Process.myPid() + ".pushLyric")
+    }.getOrNull()
+
+    private fun pushedFresh(): Boolean {
+        val prop = pushedProp() ?: return false
+        val ts = prop.substringBefore('\u0001').toLongOrNull() ?: return false
+        val age = SystemClock.elapsedRealtime() - ts
+        return age in 0..5000L
+    }
+
     /** 读取 App 服务通过系统属性推送的当前句（同进程内跨 classloader 共享） */
     private fun readPushed(): Snapshot? {
-        val prop = runCatching {
-            System.getProperty("dozebeat.cfg." + Process.myPid() + ".pushLyric")
-        }.getOrNull() ?: return null
+        val prop = pushedProp() ?: return null
         val parts = prop.split('\u0001')
         if (parts.size < 4) return null
         val ts = parts[0].toLongOrNull() ?: return null
         val age = SystemClock.elapsedRealtime() - ts
-        if (age < 0 || age > 2500L) return null
+        if (age < 0 || age > 5000L) return null
         val cur = parts[1]
         val next = parts[2]
         val title = parts[3]

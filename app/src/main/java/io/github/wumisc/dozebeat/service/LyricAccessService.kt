@@ -31,6 +31,7 @@ class LyricAccessService : NotificationListenerService() {
     private val executor = Executors.newSingleThreadScheduledExecutor()
     private val netExecutor = Executors.newSingleThreadExecutor()
     @Volatile private var lastEmptySentAt = 0L
+    @Volatile private var lastBroadcastAt = 0L
     @Volatile private var lastSentKey = ""
     private val lyricLock = Any()
     private var lyricCacheKey = ""
@@ -93,12 +94,17 @@ class LyricAccessService : NotificationListenerService() {
         if (now - lastEmptySentAt < 1500L && lastSentKey == "blank|" + title) return
         lastEmptySentAt = now
         lastSentKey = "blank|" + title
+        lastBroadcastAt = now
         broadcast("", "", title)
     }
 
     private fun push(cur: String, next: String, title: String) {
         val key = cur + "|" + next + "|" + title
+        val now = SystemClock.elapsedRealtime()
+        // 同一句歌词不每 250ms 重复广播；每 900ms 发一次心跳，保证宿主侧属性不过期
+        if (key == lastSentKey && now - lastBroadcastAt < 900L) return
         lastSentKey = key
+        lastBroadcastAt = now
         broadcast(cur, next, title)
     }
 

@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 42
+        const val BUILD_TAG = 43
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -59,8 +59,8 @@ class AodEffectView @JvmOverloads constructor(
             }
         }
 
-        private const val FRAME_MS = 1000L / 9L
-        private const val PRESET_FRAME_MS = 1000L / 12L
+        private const val FRAME_MS = 1000L / 18L
+        private const val PRESET_FRAME_MS = 1000L / 24L
         private const val STAR_MS = 1200L
         private const val MORPH_MS = 1300L
         private const val LYRIC_MORPH_MS = 420L
@@ -176,6 +176,7 @@ class AodEffectView @JvmOverloads constructor(
     private var pendingRestart = false
     private var snapshotMode = false
     private var running = false
+    private var animationPaused = false
     private var burnOffsetY = 0f
     private var lastBurnShift = 0L
     private var firstFrameSeen = false
@@ -194,7 +195,7 @@ class AodEffectView @JvmOverloads constructor(
 
     private val ticker = object : Runnable {
         override fun run() {
-            if (!running) return
+            if (!running || animationPaused) return
             invalidateDirty()
             val now = SystemClock.elapsedRealtime()
             val iv = frameInterval(now)
@@ -213,13 +214,14 @@ class AodEffectView @JvmOverloads constructor(
         if (fading.isNotEmpty() && now - fadeStartAt < FADE_MS + 100L) return FRAME_MS
         val idle = now - maxOf(animStart, lastMorphAt)
         return when {
-            idle > 30_000L -> 1000L
-            idle > 9_000L -> 500L
-            else -> 160L
+            idle > 60_000L -> 900L
+            idle > 12_000L -> 320L
+            else -> 110L
         }
     }
 
     private fun kick() {
+        if (animationPaused) return
         if (!running) {
             ensureTicker()
             return
@@ -273,6 +275,21 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     fun buildTag(): Int = BUILD_TAG
+
+    /** App 预览页切走时暂停动画，避免后台继续刷新拖慢页面滑动 */
+    fun setAnimationPaused(paused: Boolean) {
+        if (animationPaused == paused) return
+        animationPaused = paused
+        if (paused) {
+            running = false
+            removeCallbacks(ticker)
+            stopLyricPoller()
+        } else if (isAttachedToWindow && visibility == VISIBLE) {
+            ensureTicker()
+            kick()
+            if (lyricEnabled) startLyricPoller()
+        }
+    }
 
     /**
      * 离屏渲染一张"已聚合完成"的 AOD 效果图（1280x2772，黑底），
@@ -328,7 +345,12 @@ class AodEffectView @JvmOverloads constructor(
         imageAspect = newImageAspect
         presetKey = newPreset
         usePreset = newPreset.isNotBlank()
-        presetPoints = if (usePreset) ShapePresets.build(newPreset, density) else emptyList()
+        val presetRebuild = usePreset && (presetChanged || densityChanged || presetPoints.isEmpty())
+        presetPoints = when {
+            !usePreset -> emptyList()
+            presetRebuild -> ShapePresets.build(newPreset, density)
+            else -> presetPoints
+        }
         useImage = !usePreset && newImageData.isNotBlank()
         aodBurst = settings.aodBurst
         loopBurst = false
@@ -405,7 +427,7 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     private fun ensureTicker() {
-        if (running) return
+        if (running || animationPaused) return
         running = true
         setLayerType(android.view.View.LAYER_TYPE_NONE, null)
         nextTickAt = SystemClock.elapsedRealtime() + FRAME_MS
@@ -414,6 +436,7 @@ class AodEffectView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (animationPaused) return
         if (lyricEnabled) startLyricPoller()
         animStart = SystemClock.elapsedRealtime()
         lastMorphAt = animStart
@@ -733,7 +756,6 @@ class AodEffectView @JvmOverloads constructor(
         val startAt = STAR_MS + MORPH_MS * 0.75f
         val shown = (((t - startAt) / 110L).toInt()).coerceIn(0, body.length)
         if (shown <= 0) return
-        val partial = body.substring(0, shown)
         val size = h * 0.022f
         val y = h * SIGNATURE_Y_FRAC + sin(t / 900f) * 1.2f
         infoPaint.typeface = sigTypeface
@@ -741,12 +763,12 @@ class AodEffectView @JvmOverloads constructor(
         infoPaint.color = color
         infoPaint.alpha = 45
         infoPaint.textSize = size + 1.6f
-        canvas.drawText(partial, w / 2f, y, infoPaint)
+        canvas.drawText(body, 0, shown, w / 2f, y, infoPaint)
         infoPaint.textSize = size
         infoPaint.alpha = 160
-        canvas.drawText(partial, w / 2f, y, infoPaint)
+        canvas.drawText(body, 0, shown, w / 2f, y, infoPaint)
         if (shown < body.length && (t / 500) % 2 == 0L) {
-            val tw = infoPaint.measureText(partial)
+            val tw = infoPaint.measureText(body, 0, shown)
             canvas.drawRect(
                 w / 2f + tw / 2f + 6f, y - size * 0.9f,
                 w / 2f + tw / 2f + 6f + size * 0.42f, y + size * 0.1f, infoPaint,
@@ -761,7 +783,7 @@ class AodEffectView @JvmOverloads constructor(
         infoPaint.alpha = 95
         infoPaint.textSize = h * 0.021f
         infoPaint.typeface = nextTypeface
-        canvas.drawText(lyricNext.take(30), w / 2f, h * NEXT_LYRIC_Y_FRAC, infoPaint)
+        canvas.drawText(lyricNext, w / 2f, h * NEXT_LYRIC_Y_FRAC, infoPaint)
     }
 
     /**

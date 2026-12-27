@@ -45,6 +45,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -161,6 +162,7 @@ private fun DozeBeatApp() {
         when (index) {
             0 -> EffectPage(
                 settings = effect,
+                active = navState.controller.selectedIndex == 0,
                 burstPulse = previewBurst,
                 onChange = { effect = it },
                 onReplay = {
@@ -253,6 +255,7 @@ private fun DozeBeatApp() {
 @Composable
 private fun EffectPage(
     settings: EffectSettings,
+    active: Boolean,
     burstPulse: Int,
     onChange: (EffectSettings) -> Unit,
     onReplay: () -> Unit,
@@ -261,6 +264,11 @@ private fun EffectPage(
     val scope = rememberCoroutineScope()
     var snapshotBusy by remember { mutableStateOf(false) }
     var imageBusy by remember { mutableStateOf(false) }
+    var previewView by remember { mutableStateOf<AodEffectView?>(null) }
+
+    LaunchedEffect(active) {
+        previewView?.setAnimationPaused(!active)
+    }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -295,10 +303,14 @@ private fun EffectPage(
                 .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(24.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            var previewView by remember { mutableStateOf<AodEffectView?>(null) }
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
-                factory = { ctx -> AodEffectView(ctx).also { previewView = it } },
+                factory = { ctx ->
+                    AodEffectView(ctx).also {
+                        previewView = it
+                        it.setAnimationPaused(!active)
+                    }
+                },
                 update = { view -> view.apply(settings) },
             )
             LaunchedEffect(burstPulse) {
@@ -386,31 +398,31 @@ private fun EffectPage(
         SectionTitle("粒子调节")
         AppSlider(
             title = "粒子数量",
-            valueText = "${settings.density}",
             value = settings.density.toFloat(),
             range = 300f..900f,
+            format = { it.toInt().toString() },
             onChange = { onChange(settings.copy(density = it.toInt())) },
         )
         AppSlider(
             title = "粒子大小",
-            valueText = String.format(Locale.US, "%.1fx", settings.particleSize),
             value = settings.particleSize,
             range = 0.7f..1.4f,
+            format = { String.format(Locale.US, "%.1fx", it) },
             onChange = { onChange(settings.copy(particleSize = it)) },
         )
         AppSlider(
             title = "粒子亮度",
-            valueText = "${(settings.brightness * 100).toInt()}%",
             value = settings.brightness,
             range = 0.6f..1.1f,
+            format = { "${(it * 100).toInt()}%" },
             onChange = { onChange(settings.copy(brightness = it)) },
         )
         if (settings.preset.isNotBlank()) {
             AppSlider(
                 title = "3D 旋转速度",
-                valueText = String.format(Locale.US, "%.1fx", settings.spinSpeed),
                 value = settings.spinSpeed,
                 range = 0.3f..1.8f,
+                format = { String.format(Locale.US, "%.1fx", it) },
                 onChange = { onChange(settings.copy(spinSpeed = it)) },
             )
         }
@@ -730,19 +742,30 @@ private fun SwitchRow(title: String, desc: String, checked: Boolean, onChange: (
 @Composable
 private fun AppSlider(
     title: String,
-    valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
+    format: (Float) -> String,
     onChange: (Float) -> Unit,
 ) {
+    val clamped = value.coerceIn(range.start, range.endInclusive)
+    var dragging by remember { mutableStateOf(false) }
+    var local by remember { mutableFloatStateOf(clamped) }
+    val shown = if (dragging) local else clamped
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, fontSize = 13.sp, color = Color(0xFFC7CEDD), modifier = Modifier.weight(1f))
-            Text(valueText, fontSize = 12.sp, color = Color(0xFF7FD8FF))
+            Text(format(shown), fontSize = 12.sp, color = Color(0xFF7FD8FF))
         }
         Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onChange,
+            value = shown,
+            onValueChange = {
+                dragging = true
+                local = it
+            },
+            onValueChangeFinished = {
+                dragging = false
+                onChange(local)
+            },
             valueRange = range,
         )
     }
