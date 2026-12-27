@@ -1463,6 +1463,11 @@ public final class AodProbeHook {
                     }
                     boolean wantBurst = intent.getExtras() != null
                             && intent.getExtras().getBoolean(ProbeConfig.KEY_BURST, false);
+                    // 点击“重播聚合动画”时若当前没有存活的 AOD 层（比如亮屏状态下点击），
+                    // 清除入场记忆，保证下一次息屏一定重新播放一次满天星散开
+                    if (wantBurst) {
+                        AodEffectView.resetIntroMemory();
+                    }
                     // 统一走 applyConfigToLayers：类型不符原地换层，显隐跟随屏幕状态
                     applyConfigToLayers(wantBurst);
                     HookReport.log(sModule, "config_applied",
