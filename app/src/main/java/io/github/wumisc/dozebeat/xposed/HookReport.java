@@ -31,7 +31,7 @@ final class HookReport {
     }
 
     static void report(Context ctx, String process, String event, String detail) {
-        if (sent >= 300) return;
+        // 不再限制总条数：旧实现 300 条后永久静默，导致后期日志全部显示"无事件"
         try {
             if (ctx == null) return;
             Intent i = new Intent(ACTION);
@@ -43,7 +43,7 @@ final class HookReport {
                     (detail.length() > MAX_DETAIL ? detail.substring(0, MAX_DETAIL) : detail));
             i.putExtra("ts", System.currentTimeMillis());
             ctx.sendBroadcast(i);
-            sent++;
+            if (sent < 10_000_000) sent++;
         } catch (Throwable ignored) {
             // 广播被拒：至少框架日志里有记录
         }

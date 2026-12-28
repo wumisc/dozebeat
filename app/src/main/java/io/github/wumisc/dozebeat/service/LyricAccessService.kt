@@ -75,20 +75,22 @@ class LyricAccessService : NotificationListenerService() {
         val meta = c.metadata
         val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
         val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
-        var snap = source.snapshotFrom(c)
-        if (snap == null && title.isNotBlank()) {
-            val raw = fetchOnlineLyricCached(title, artist)
-            if (raw != null) {
-                snap = source.snapshotFromRaw(raw, title, source.positionOf(c))
-            } else {
-                scheduleOnlineFetch(title, artist)
-            }
+        val posNow = source.positionOf(c)
+        var raw = source.rawOf(c)
+        if (raw.isNullOrBlank() && title.isNotBlank()) {
+            raw = fetchOnlineLyricCached(title, artist)
+            if (raw == null) scheduleOnlineFetch(title, artist)
+        }
+        val snap = if (!raw.isNullOrBlank()) {
+            source.snapshotFromRaw(raw, title, posNow)
+        } else {
+            source.snapshotFrom(c)
         }
         if (snap == null) {
             pushEmpty(title)
             return
         }
-        push(snap.current, snap.next, snap.title.ifBlank { title })
+        push(snap.current, snap.next, snap.title.ifBlank { title }, raw, posNow)
     }
 
     private fun pushEmpty(title: String) {
@@ -97,20 +99,20 @@ class LyricAccessService : NotificationListenerService() {
         lastEmptySentAt = now
         lastSentKey = "blank|" + title
         lastBroadcastAt = now
-        broadcast("", "", title)
+        broadcast("", "", title, null, 0L)
     }
 
-    private fun push(cur: String, next: String, title: String) {
-        val key = cur + "|" + next + "|" + title
+    private fun push(cur: String, next: String, title: String, raw: String?, posMs: Long) {
+        val key = cur + "|" + next + "|" + title + "|" + (raw?.length ?: 0)
         val now = SystemClock.elapsedRealtime()
-        // 同一句歌词不每 250ms 重复广播；每 900ms 发一次心跳，保证宿主侧属性不过期
+        // 同一句歌词不每 250ms 重复广播；每 900ms 发一次心跳，刷新播放位置让宿主继续本地推进
         if (key == lastSentKey && now - lastBroadcastAt < 900L) return
         lastSentKey = key
         lastBroadcastAt = now
-        broadcast(cur, next, title)
+        broadcast(cur, next, title, raw, posMs)
     }
 
-    private fun broadcast(cur: String, next: String, title: String) {
+    private fun broadcast(cur: String, next: String, title: String, raw: String?, posMs: Long) {
         val now = SystemClock.elapsedRealtime()
         for (pkg in listOf("com.android.systemui", "com.miui.aod")) {
             runCatching {
@@ -119,6 +121,10 @@ class LyricAccessService : NotificationListenerService() {
                 i.putExtra("next", next)
                 i.putExtra("title", title)
                 i.putExtra("ts", now)
+                if (!raw.isNullOrBlank()) {
+                    i.putExtra("raw", raw)
+                    i.putExtra("posMs", posMs)
+                }
                 sendBroadcast(i)
             }
         }

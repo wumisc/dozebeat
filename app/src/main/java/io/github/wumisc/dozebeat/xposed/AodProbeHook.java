@@ -1424,10 +1424,16 @@ public final class AodProbeHook {
                 public void onReceive(Context c, Intent intent) {
                     if (gen2 != myGen()) return;
                     if (LYRIC_ACTION.equals(intent.getAction())) {
-                        ProbeConfig.setPushedLyric(
-                                intent.getStringExtra("cur"),
-                                intent.getStringExtra("next"),
-                                intent.getStringExtra("title"));
+                        String lc = intent.getStringExtra("cur");
+                        String ln = intent.getStringExtra("next");
+                        String lt = intent.getStringExtra("title");
+                        String raw = intent.getStringExtra("raw");
+                        long posMs = intent.getLongExtra("posMs", -1L);
+                        if (raw != null && !raw.isEmpty() && posMs >= 0L) {
+                            ProbeConfig.setPushedLyric(lc, ln, lt, raw, posMs);
+                        } else {
+                            ProbeConfig.setPushedLyric(lc, ln, lt);
+                        }
                         return;
                     }
                     if (intent.getBooleanExtra("resetIntro", false)) {

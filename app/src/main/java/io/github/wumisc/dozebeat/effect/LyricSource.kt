@@ -8,6 +8,7 @@ import android.media.session.PlaybackState
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -62,6 +63,12 @@ class LyricSource(private val context: Context) {
 
     fun positionOf(c: MediaController): Long = positionMs(c)
 
+    /** 读取媒体会话里的原始歌词文本（LRC/JSON），供 App 侧把整段歌词推给宿主本地推进 */
+    fun rawOf(c: MediaController): String? = runCatching {
+        val meta = c.metadata ?: return@runCatching null
+        lyricOf(meta)
+    }.getOrNull()
+
     private fun read(): Snapshot? {
         readPushed()?.let { return it }
         // App 的通知使用权服务在持续心跳（即使当前没歌也是空句）时，直接信任它的结果，避免宿主每 250ms 再 binder 查一遍媒体会话
@@ -98,17 +105,42 @@ class LyricSource(private val context: Context) {
         return age in 0..5000L
     }
 
-    /** 读取 App 服务通过系统属性推送的当前句（同进程内跨 classloader 共享） */
+    /**
+     * 读取 App 服务推送的歌词（同进程内跨 classloader 共享）。
+     * 新格式带整段 LRC + 推送时的播放位置：App 在息屏后被系统冻结也不影响，
+     * 宿主进程按本地时钟继续推进当前句/下一句，不会播两句就断掉。
+     * 旧格式只有当前句/下一句，作为兼容保留。
+     */
     private fun readPushed(): Snapshot? {
         val prop = pushedProp() ?: return null
         val parts = prop.split('\u0001')
         if (parts.size < 4) return null
         val ts = parts[0].toLongOrNull() ?: return null
-        val age = SystemClock.elapsedRealtime() - ts
-        if (age < 0 || age > 5000L) return null
+        val now = SystemClock.elapsedRealtime()
+        val age = now - ts
+        if (age < 0) return null
         val cur = parts[1]
         val next = parts[2]
         val title = parts[3]
+        if (parts.size >= 6 && parts[4].isNotBlank()) {
+            val maxAge = 15 * 60_000L
+            if (age > maxAge) return null
+            val raw = runCatching {
+                String(Base64.decode(parts[4], Base64.NO_WRAP), Charsets.UTF_8)
+            }.getOrNull()
+            val pos0 = parts[5].toLongOrNull() ?: 0L
+            if (!raw.isNullOrBlank()) {
+                val parsed = ensureLines("pushed|" + title + "|" + raw.length, raw)
+                if (parsed.isNotEmpty()) {
+                    val posNow = pos0 + age
+                    locate(parsed, posNow, title)?.let {
+                        lastDiag = "pushed_raw title=" + title + " pos=" + posNow
+                        return it
+                    }
+                }
+            }
+        }
+        if (age > 5000L) return null
         if (cur.isBlank()) {
             lastDiag = "pushed_empty title=" + title
             return null

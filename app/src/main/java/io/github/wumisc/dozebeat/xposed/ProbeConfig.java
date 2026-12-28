@@ -1,6 +1,7 @@
 package io.github.wumisc.dozebeat.xposed;
 
 import android.os.Bundle;
+import android.util.Base64;
 
 /**
  * 探针配置：热重载时通过 Bundle 跨代传递，只放 classloader 无关的原始值。
@@ -142,6 +143,23 @@ public final class ProbeConfig {
                 + "\u0001" + cleanLyric(cur)
                 + "\u0001" + cleanLyric(next)
                 + "\u0001" + cleanLyric(title);
+        try { System.setProperty(pk(KEY_PUSH_LYRIC), v); } catch (Throwable ignored) { }
+    }
+
+    /** 新格式：附带整段歌词文本与当前播放位置，宿主本地按时间推进，不再依赖 App 常驻 */
+    public static void setPushedLyric(String cur, String next, String title, String raw, long posMs) {
+        if (raw == null || raw.isEmpty()) {
+            setPushedLyric(cur, next, title);
+            return;
+        }
+        String body = raw.length() > 32000 ? raw.substring(0, 32000) : raw;
+        String b64 = Base64.encodeToString(body.getBytes(java.nio.charset.StandardCharsets.UTF_8), Base64.NO_WRAP);
+        String v = android.os.SystemClock.elapsedRealtime()
+                + "\u0001" + cleanLyric(cur)
+                + "\u0001" + cleanLyric(next)
+                + "\u0001" + cleanLyric(title)
+                + "\u0001" + b64
+                + "\u0001" + posMs;
         try { System.setProperty(pk(KEY_PUSH_LYRIC), v); } catch (Throwable ignored) { }
     }
 
