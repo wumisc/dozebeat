@@ -29,6 +29,7 @@ public final class ProbeConfig {
     public static final String KEY_PARTICLE_SIZE = "particleSize";
     public static final String KEY_BRIGHTNESS = "brightness";
     public static final String KEY_SPIN_SPEED = "spinSpeed";
+    public static final String KEY_LYRIC_OFFSET = "lyricOffsetMs";
     public static final String KEY_PUSH_LYRIC = "pushLyric";
 
     private static volatile int sColor = 0xFFFF3040;
@@ -46,6 +47,7 @@ public final class ProbeConfig {
     private static volatile float sParticleSize = 1f;
     private static volatile float sBrightness = 1f;
     private static volatile float sSpinSpeed = 1f;
+    private static volatile int sLyricOffsetMs = 0;
 
     private ProbeConfig() { }
 
@@ -93,6 +95,9 @@ public final class ProbeConfig {
             if ((v = System.getProperty(pk(KEY_SPIN_SPEED))) != null && !v.isEmpty()) {
                 try { sSpinSpeed = Float.parseFloat(v); } catch (Throwable ignored) { }
             }
+            if ((v = System.getProperty(pk(KEY_LYRIC_OFFSET))) != null && !v.isEmpty()) {
+                try { sLyricOffsetMs = Integer.parseInt(v); } catch (Throwable ignored) { }
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -129,6 +134,8 @@ public final class ProbeConfig {
 
     public static float spinSpeed() { return sSpinSpeed; }
 
+    public static int lyricOffsetMs() { return sLyricOffsetMs; }
+
     /** App 的通知使用权服务推来的当前歌词句：ts\u0001cur\u0001next\u0001title（同进程跨 classloader 用系统属性） */
     public static void setPushedLyric(String cur, String next, String title) {
         String v = android.os.SystemClock.elapsedRealtime()
@@ -149,7 +156,7 @@ public final class ProbeConfig {
         return new io.github.wumisc.dozebeat.effect.EffectSettings(
                 sMode, sText, sSignature, sColor, sDensity, sEnabled, sAodBurst,
                 sLyric, sImageData, sImageAspect, sPreset,
-                sParticleSize, sBrightness, sSpinSpeed);
+                sParticleSize, sBrightness, sSpinSpeed, sLyricOffsetMs);
     }
 
     private static void persistAll() {
@@ -167,6 +174,7 @@ public final class ProbeConfig {
         save(KEY_PARTICLE_SIZE, String.valueOf(sParticleSize));
         save(KEY_BRIGHTNESS, String.valueOf(sBrightness));
         save(KEY_SPIN_SPEED, String.valueOf(sSpinSpeed));
+        save(KEY_LYRIC_OFFSET, String.valueOf(sLyricOffsetMs));
     }
 
     /** 从热重载 extras 应用配置；null / 缺字段时保持原值 */
@@ -217,6 +225,10 @@ public final class ProbeConfig {
             }
             if (extras.containsKey(KEY_SPIN_SPEED)) {
                 sSpinSpeed = extras.getFloat(KEY_SPIN_SPEED, sSpinSpeed);
+            }
+            if (extras.containsKey(KEY_LYRIC_OFFSET)) {
+                sLyricOffsetMs = Math.max(-2000, Math.min(2000,
+                        extras.getInt(KEY_LYRIC_OFFSET, sLyricOffsetMs)));
             }
             if (extras.getBoolean(KEY_BURST, false)) {
                 sBurstSeq = System.currentTimeMillis();

@@ -644,6 +644,22 @@ private fun AodPage(
             checked = settings.lyricEnabled,
             onChange = { onChange(settings.copy(lyricEnabled = it)) },
         )
+        if (settings.lyricEnabled) {
+            AppSlider(
+                title = "歌词同步偏移（正数提前 / 负数延后）",
+                value = settings.lyricOffsetMs.toFloat(),
+                range = -1000f..1000f,
+                format = {
+                    val v = it.toInt()
+                    when {
+                        v > 0 -> "提前 ${v} ms"
+                        v < 0 -> "延后 ${-v} ms"
+                        else -> "同步 0 ms"
+                    }
+                },
+                onChange = { onChange(settings.copy(lyricOffsetMs = it.toInt())) },
+            )
+        }
         Card(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF101218)),
             modifier = Modifier.clickable {

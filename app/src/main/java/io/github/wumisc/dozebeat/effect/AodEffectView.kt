@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 44
+        const val BUILD_TAG = 45
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -147,6 +147,7 @@ class AodEffectView @JvmOverloads constructor(
     private var loopScatterStart = 0L
     private var lyricLostAt = 0L
     private var lyricEnabled = true
+    private var lyricOffsetMs = 0
     private var lyricSource: LyricSource? = null
     private var lyricActive = false
     private var lyricLine = ""
@@ -254,7 +255,7 @@ class AodEffectView @JvmOverloads constructor(
             tmpRect.set(0, top, w, bottom)
             return tmpRect
         }
-        val top = (h * 0.42f).toInt()
+        val top = (h * 0.36f).toInt()
         val bottom = (h * 0.78f).toInt().coerceAtLeast(top + 1)
         tmpRect.set(0, top, w, bottom)
         return tmpRect
@@ -355,7 +356,9 @@ class AodEffectView @JvmOverloads constructor(
         aodBurst = settings.aodBurst
         loopBurst = false
         loopScatterStart = 0L
+        lyricOffsetMs = settings.lyricOffsetMs
         if (lyricEnabled && lyricSource == null) lyricSource = LyricSource(context.applicationContext)
+        lyricSource?.positionOffsetMs = lyricOffsetMs.toLong()
         if (lyricEnabled) startLyricPoller() else { stopLyricPoller(); lyricSnap = null }
         batchHi.color = color
         batchMid.color = color
@@ -547,7 +550,8 @@ class AodEffectView @JvmOverloads constructor(
             when {
                 usePreset -> morphToPreset(intro = true, instant = instant)
                 useImage -> morphToImage(intro = true, instant = instant)
-                else -> morphTo(target, intro = true, instant = instant)
+                else -> morphTo(target, intro = true, instant = instant,
+                        lyricMode = lyricActive && lyricEnabled)
             }
         } else if (particles.isEmpty()) {
             val instant = introInstant
@@ -557,7 +561,8 @@ class AodEffectView @JvmOverloads constructor(
             when {
                 usePreset -> morphToPreset(intro = true, instant = instant)
                 useImage -> morphToImage(intro = true, instant = instant)
-                else -> morphTo(displayText(), intro = true, instant = instant)
+                else -> morphTo(displayText(), intro = true, instant = instant,
+                        lyricMode = lyricActive && lyricEnabled)
             }
         }
 
@@ -807,7 +812,7 @@ class AodEffectView @JvmOverloads constructor(
                     lyricActive = false
                     lyricLine = ""
                     lyricNext = ""
-                    if (width > 0 && height > 0) morphTo(userText, intro = false)
+                    if (width > 0 && height > 0) morphTo(userText, intro = false, lyricMode = false)
                 }
             }
             return
@@ -820,7 +825,7 @@ class AodEffectView @JvmOverloads constructor(
         lyricLine = cur
         emitTrace("lyric=\"" + cur + "\"")
         if (width > 0 && height > 0) {
-            if (cur != builtText) morphTo(cur, intro = false)
+            if (cur != builtText) morphTo(cur, intro = false, lyricMode = true)
         } else {
             presetText = cur
             pendingRestart = true
@@ -833,11 +838,17 @@ class AodEffectView @JvmOverloads constructor(
     }
 
     /** 把新文本采样成粒子目标；intro=true 从星星飞入，否则从粒子当前帧位置变形过去 */
-    private fun morphTo(newText: String, intro: Boolean, quiet: Boolean = false, instant: Boolean = false) {
+    private fun morphTo(
+        newText: String,
+        intro: Boolean,
+        quiet: Boolean = false,
+        instant: Boolean = false,
+        lyricMode: Boolean = false,
+    ) {
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
-        val pts = sampleGlyphs(newText, w, h)
+        val pts = sampleGlyphs(newText, w, h, lyricMode)
         if (pts.isEmpty()) return
         applyTargets(pts, newText, intro, lyricMorph = !intro, quiet = quiet, instant = instant)
     }
@@ -1011,21 +1022,56 @@ class AodEffectView @JvmOverloads constructor(
         }
     }
 
-    /** 位图采样字形：只分配文字带高度，逐格扫描，按密度控制粒子上限 */
-    private fun sampleGlyphs(str: String, w: Int, h: Int): List<Pair<Float, Float>> {
+    /** 长歌词拆成最多两行，优先在空格/标点处断开，避免 28 字挤成一小行 */
+    private fun splitLyricLines(body: String): List<String> {
+        if (body.length <= 13) return listOf(body)
+        val mid = body.length / 2
+        var cut = -1
+        val breakable = " ，,。.!！?？、;；:：/|·"
+        for (d in 0..6) {
+            val right = mid + d
+            if (right in 1 until body.length && body[right - 1] in breakable) {
+                cut = right
+                break
+            }
+            val left = mid - d
+            if (left in 1 until body.length && body[left - 1] in breakable) {
+                cut = left
+                break
+            }
+        }
+        if (cut <= 0) cut = mid
+        val a = body.substring(0, cut).trim()
+        val b = body.substring(cut).trim()
+        if (a.isEmpty()) return listOf(body)
+        if (b.isEmpty()) return listOf(body)
+        return listOf(a, b)
+    }
+
+    /** 位图采样字形：只分配文字带高度，逐格扫描，按密度控制粒子上限；歌词长句自动两行排版 */
+    private fun sampleGlyphs(str: String, w: Int, h: Int, lyricMode: Boolean = false): List<Pair<Float, Float>> {
         val body = str.trim().take(28).ifBlank { " " }
-        var size = minOf(w * 0.86f / (body.length.coerceAtLeast(1) * 1.04f), h * 0.118f)
+        val lines = if (lyricMode) splitLyricLines(body) else listOf(body)
+        val longest = lines.maxOf { it.length }.coerceAtLeast(1)
+        val heightFrac = if (lines.size == 1) 0.118f else 0.090f
+        var size = minOf(w * 0.86f / (longest * 1.04f), h * heightFrac)
         maskPaint.textSize = size
         maskPaint.textAlign = Paint.Align.CENTER
         maskPaint.typeface = boldTypeface
         var guard = 0
-        while (maskPaint.measureText(body) > w * 0.88f && guard++ < 10) {
+        while (lines.any { maskPaint.measureText(it) > w * 0.88f } && guard++ < 10) {
             size *= 0.94f
             maskPaint.textSize = size
         }
-        val baseline = h * TEXT_BASE_Y_FRAC
-        val bandTop = (baseline - size * 1.28f).toInt().coerceIn(0, h - 2)
-        val bandBottom = (baseline + size * 0.44f).toInt().coerceIn(bandTop + 1, h)
+        val centerY = h * TEXT_BASE_Y_FRAC
+        val lineGap = size * 0.98f
+        val baselines = if (lines.size == 1) {
+            floatArrayOf(centerY)
+        } else {
+            floatArrayOf(centerY - lineGap * 0.5f, centerY + lineGap * 0.5f)
+        }
+        val bandTop = (baselines.first() - size * 1.28f).toInt().coerceIn(0, h - 2)
+        val bandBottom = (baselines.last() + size * 0.44f).toInt().coerceIn(bandTop + 1, h)
         val bandH = bandBottom - bandTop
 
         val maxPts = (density * 1.4f).toInt().coerceIn(380, 1300)
@@ -1045,7 +1091,9 @@ class AodEffectView @JvmOverloads constructor(
         maskPaint.color = Color.WHITE
         maskPaint.alpha = 255
         maskPaint.textSize = size
-        c.drawText(body, w / 2f, baseline - bandTop, maskPaint)
+        for (i in lines.indices) {
+            c.drawText(lines[i], w / 2f, baselines[i] - bandTop, maskPaint)
+        }
 
         var grid = 2
         while (grid <= 14) {

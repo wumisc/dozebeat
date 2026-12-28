@@ -32,6 +32,8 @@ data class EffectSettings(
     val brightness: Float = 1f,
     /** 3D 特效旋转速度倍率（0.3 ~ 1.8） */
     val spinSpeed: Float = 1f,
+    /** 歌词同步偏移（毫秒）：正值让歌词提前，负值延后 */
+    val lyricOffsetMs: Int = 0,
 ) {
     fun toBundle(): Bundle = Bundle().apply {
         putString(KEY_MODE, mode)
@@ -48,6 +50,7 @@ data class EffectSettings(
         putFloat(KEY_PARTICLE_SIZE, particleSize)
         putFloat(KEY_BRIGHTNESS, brightness)
         putFloat(KEY_SPIN_SPEED, spinSpeed)
+        putInt(KEY_LYRIC_OFFSET, lyricOffsetMs)
     }
 
     companion object {
@@ -69,6 +72,7 @@ data class EffectSettings(
         const val KEY_PARTICLE_SIZE = "particleSize"
         const val KEY_BRIGHTNESS = "brightness"
         const val KEY_SPIN_SPEED = "spinSpeed"
+        const val KEY_LYRIC_OFFSET = "lyricOffsetMs"
 
         private const val PREF = "effect"
 
@@ -89,6 +93,7 @@ data class EffectSettings(
                 particleSize = p.getFloat(KEY_PARTICLE_SIZE, 1f),
                 brightness = p.getFloat(KEY_BRIGHTNESS, 1f),
                 spinSpeed = p.getFloat(KEY_SPIN_SPEED, 1f),
+                lyricOffsetMs = p.getInt(KEY_LYRIC_OFFSET, 0),
             )
         }
 
@@ -109,6 +114,7 @@ data class EffectSettings(
                 .putFloat(KEY_PARTICLE_SIZE, s.particleSize)
                 .putFloat(KEY_BRIGHTNESS, s.brightness)
                 .putFloat(KEY_SPIN_SPEED, s.spinSpeed)
+                .putInt(KEY_LYRIC_OFFSET, s.lyricOffsetMs)
                 .apply()
         }
     }

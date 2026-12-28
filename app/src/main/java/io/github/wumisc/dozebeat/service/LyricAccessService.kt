@@ -10,6 +10,7 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.SystemClock
 import android.provider.Settings
+import io.github.wumisc.dozebeat.effect.EffectSettings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import io.github.wumisc.dozebeat.effect.LyricSource
@@ -62,6 +63,7 @@ class LyricAccessService : NotificationListenerService() {
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {}
 
     private fun pollOnce() {
+        source.positionOffsetMs = EffectSettings.load(applicationContext).lyricOffsetMs.toLong()
         val mgr = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
         val comp = ComponentName(this, LyricAccessService::class.java)
         val sessions = runCatching { mgr?.getActiveSessions(comp) }.getOrNull().orEmpty()

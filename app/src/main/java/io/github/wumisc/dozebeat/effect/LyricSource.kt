@@ -28,6 +28,9 @@ class LyricSource(private val context: Context) {
 
     data class Line(val atMs: Long, val text: String)
 
+    /** 歌词同步偏移（毫秒）：正值让歌词提前显示 */
+    @Volatile var positionOffsetMs: Long = 0L
+
     private var lines: List<Line> = emptyList()
     private var trackKey = ""
     private var lastPollAt = 0L
@@ -208,11 +211,16 @@ class LyricSource(private val context: Context) {
     }
 
     private fun positionMs(c: MediaController): Long {
-        val st = c.playbackState ?: return 0L
+        val st = c.playbackState ?: return positionOffsetMs.coerceAtLeast(0L)
         val base = st.position
-        if (st.state != PlaybackState.STATE_PLAYING) return base
-        val elapsed = SystemClock.elapsedRealtime() - st.lastPositionUpdateTime
-        return base + (elapsed * (st.playbackSpeed.takeIf { it > 0f } ?: 1f)).toLong()
+        if (st.state != PlaybackState.STATE_PLAYING) return (base + positionOffsetMs).coerceAtLeast(0L)
+        // 部分播放器不写 lastPositionUpdateTime（为 0），此时不能拿开机时长当播放时长，否则歌词直接跳到结尾
+        val last = st.lastPositionUpdateTime
+        val elapsed = if (last > 0L) SystemClock.elapsedRealtime() - last else 0L
+        val extra = if (elapsed in 0L..120_000L) {
+            (elapsed * (st.playbackSpeed.takeIf { it > 0f } ?: 1f)).toLong()
+        } else 0L
+        return (base + extra + positionOffsetMs).coerceAtLeast(0L)
     }
 
     /** 兼容 LRC、{lines:[{time,text}]} JSON、嵌套 JSON、{"lrc":"..."} 包装 */
@@ -290,14 +298,25 @@ class LyricSource(private val context: Context) {
             }
         }
         out.sortBy { it.atMs }
-        // 同时间戳（例如原文+翻译）只保留第一条，避免当前句在原文/翻译间抖动
-        val dedup = ArrayList<Line>(out.size)
-        var lastAt = -1L
-        for (l in out) {
-            if (l.atMs == lastAt) continue
-            dedup.add(l)
-            lastAt = l.atMs
+        // 过滤纯制作信息行（作词/作曲/编曲等），歌词太少时不过滤以免只剩空白
+        val credit = Regex(
+            """^\s*(作词|作曲|编曲|制作人|制作|混音|母带|录音|和声|监制|出品|词|曲|编|演唱|原唱|OP|SP)\s*[:：]""",
+            RegexOption.IGNORE_CASE,
+        )
+        val filtered = out.filter { !credit.containsMatchIn(it.text) }
+        val base = if (filtered.size >= 3) filtered else out
+        // 同时间戳（原文 + 翻译）合并成同一句，两行排版同时显示，不再只留一条
+        val merged = ArrayList<Line>(base.size)
+        for (l in base) {
+            val last = merged.lastOrNull()
+            if (last != null && last.atMs == l.atMs) {
+                if (l.text != last.text && !last.text.contains(l.text)) {
+                    merged[merged.size - 1] = Line(last.atMs, last.text + "  " + l.text)
+                }
+            } else {
+                merged.add(l)
+            }
         }
-        return dedup
+        return merged
     }
 }
