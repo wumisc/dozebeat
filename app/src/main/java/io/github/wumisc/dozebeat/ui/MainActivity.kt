@@ -245,8 +245,23 @@ private fun DozeBeatApp() {
                 onClearLayer = {
                     reloadResult = ModuleServiceBridge.hideAll(context)
                 },
-                onRestartHosts = {
-                    reloadResult = ModuleServiceBridge.restartHosts()
+                onRestartSystemUi = {
+                    scope.launch {
+                        val msg = withContext(Dispatchers.IO) {
+                            ModuleServiceBridge.restartHost("com.android.systemui", "SystemUI")
+                        }
+                        reloadResult = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onRestartAod = {
+                    scope.launch {
+                        val msg = withContext(Dispatchers.IO) {
+                            ModuleServiceBridge.restartHost("com.miui.aod", "万象息屏")
+                        }
+                        reloadResult = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
                 },
             )
         }
@@ -724,7 +739,8 @@ private fun SettingsPage(
     onRunProbe: () -> Unit,
     onExportProbe: () -> Unit,
     onClearLayer: () -> Unit,
-    onRestartHosts: () -> Unit,
+    onRestartSystemUi: () -> Unit,
+    onRestartAod: () -> Unit,
 ) {
     val context = LocalContext.current
     val version = remember {
@@ -750,6 +766,15 @@ private fun SettingsPage(
         OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onCopyLog) {
             Text("复制日志（反馈问题时发送）")
         }
+
+        SectionTitle("重启作用域")
+        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onRestartSystemUi) {
+            Text("重启 SystemUI（com.android.systemui）")
+        }
+        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onRestartAod) {
+            Text("重启 万象息屏（com.miui.aod）")
+        }
+        Text("需要 root；SystemUI 会自动拉起，屏幕可能闪一下；万象息屏未运行时无需重启。", fontSize = 12.sp, color = Color(0xFF8E94A3))
 
         SectionTitle("高级")
         OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { devOpen = !devOpen }) {
@@ -778,9 +803,6 @@ private fun SettingsPage(
             }
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onClearLayer) {
                 Text("立即清除息屏特效层")
-            }
-            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onRestartHosts) {
-                Text("重启宿主进程（root）")
             }
             reloadResult?.let {
                 Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF80CBC4))

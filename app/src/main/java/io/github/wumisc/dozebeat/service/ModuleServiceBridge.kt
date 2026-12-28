@@ -97,6 +97,22 @@ object ModuleServiceBridge {
      * LSPosed 对已运行的进程不会补注入，重启是最省事的一条路。
      * 需要 root，SystemUI 会自己拉回来（屏幕会闪一下，正常）。
      */
+    /** 单独重启某个作用域宿主进程（SystemUI / 万象息屏） */
+    fun restartHost(pkg: String, label: String): String {
+        val su = io.github.wumisc.dozebeat.rootbridge.RootBridge.suPath()
+            ?: return "没有 root，无法重启 $label；请手动重启手机"
+        val dollar = "$"
+        val cmd = "p=${dollar}(pidof $pkg); " +
+            "if [ -n \"${dollar}p\" ]; then kill -9 ${dollar}p; echo killed; else echo not_running; fi"
+        val r = io.github.wumisc.dozebeat.rootbridge.RootBridge.run(cmd, timeoutMs = 6000)
+        lastResult = when {
+            !r.ok -> "重启 $label 失败：${r.output.take(120)}"
+            r.output.contains("not_running") -> "$label 当前未运行，无需重启；需要时会自动拉起"
+            else -> "已重启 $label（$pkg）"
+        }
+        return lastResult!!
+    }
+
     fun restartHosts(): String {
         val su = io.github.wumisc.dozebeat.rootbridge.RootBridge.suPath()
             ?: return "没有 root，无法自动重启宿主；请手动重启手机"
