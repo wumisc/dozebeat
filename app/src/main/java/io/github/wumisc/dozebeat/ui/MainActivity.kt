@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import io.github.wumisc.dozebeat.effect.AodAutoCapture
 import io.github.wumisc.dozebeat.effect.AodEffectView
 import io.github.wumisc.dozebeat.effect.EffectSettings
 import io.github.wumisc.dozebeat.effect.EffectSnapshot
@@ -265,6 +266,32 @@ private fun EffectPage(
     var snapshotBusy by remember { mutableStateOf(false) }
     var imageBusy by remember { mutableStateOf(false) }
     var previewView by remember { mutableStateOf<AodEffectView?>(null) }
+    var waitingCapture by remember { mutableStateOf(false) }
+    var captureReady by remember { mutableStateOf(false) }
+
+    // 等待息屏后的真实系统截屏回传：熄屏时 App 可能被冻结，解锁回到 App 后继续轮询文件
+    LaunchedEffect(waitingCapture) {
+        while (waitingCapture && isActive) {
+            delay(700)
+            if (AodAutoCapture.isReady(context)) {
+                waitingCapture = false
+                val bmp = withContext(Dispatchers.IO) { AodAutoCapture.readBitmap(context) }
+                if (bmp != null) {
+                    val saved = withContext(Dispatchers.IO) { AodAutoCapture.publish(context, bmp) }
+                    bmp.recycle()
+                    captureReady = saved.second != null
+                    Toast.makeText(
+                        context,
+                        if (saved.first) "已截取完整息屏画面，保存到相册 Pictures/DozeBeat"
+                        else "截屏已生成，可点击「分享上次截屏」",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                } else {
+                    Toast.makeText(context, "息屏截屏解析失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(active) {
         previewView?.setAnimationPaused(!active)
@@ -431,6 +458,42 @@ private fun EffectPage(
             Button(modifier = Modifier.weight(1f), onClick = onReplay) {
                 Text("重播聚合动画")
             }
+            Button(
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    if (waitingCapture) {
+                        waitingCapture = false
+                        Toast.makeText(context, "已取消等待息屏截屏", Toast.LENGTH_SHORT).show()
+                        return@Button
+                    }
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { AodAutoCapture.schedule(context) }
+                        if (ok) {
+                            waitingCapture = true
+                            Toast.makeText(
+                                context,
+                                "现在请按电源键息屏；看到粒子后约 3 秒自动截屏，包含系统时钟和组件",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "需要 root 权限才能截取真实息屏画面，可先用下方合成预览图",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                        }
+                    }
+                },
+            ) {
+                Text(if (waitingCapture) "等待息屏截屏…" else "息屏截屏")
+            }
+        }
+        Text(
+            "「息屏截屏」= 系统真实截屏：按电源键息屏后自动截取整屏（系统时钟、日期、组件 + 粒子特效），保存到相册并可在返回应用后分享；点上面的按钮可取消等待。",
+            fontSize = 12.sp,
+            color = Color(0xFF8E94A3),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
                 modifier = Modifier.weight(1f),
                 enabled = !snapshotBusy,
@@ -475,7 +538,33 @@ private fun EffectPage(
                     }
                 },
             ) {
-                Text(if (snapshotBusy) "生成中…" else "效果图")
+                Text(if (snapshotBusy) "生成中…" else "合成纯粒子预览图")
+            }
+        }
+        if (captureReady) {
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val file = AodAutoCapture.shareFile(context)
+                    if (!file.exists()) {
+                        Toast.makeText(context, "没有可分享的截屏文件", Toast.LENGTH_SHORT).show()
+                        return@OutlinedButton
+                    }
+                    try {
+                        val uri = FileProvider.getUriForFile(
+                            context, "io.github.wumisc.dozebeat.files", file)
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(send, "分享息屏截屏"))
+                    } catch (_: Throwable) {
+                        Toast.makeText(context, "分享失败", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            ) {
+                Text("分享上次息屏截屏")
             }
         }
         Text("修改会自动同步到息屏，无需手动下发；亮屏时不会显示，息屏后生效。", fontSize = 12.sp, color = Color(0xFF8E94A3))
