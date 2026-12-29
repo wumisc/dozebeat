@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 48
+        const val BUILD_TAG = 49
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -588,6 +588,20 @@ class AodEffectView @JvmOverloads constructor(
         val starEnd = STAR_MS
         val morphEnd = STAR_MS + MORPH_MS
 
+        // 每帧只算一次的公共量，避免在逐粒子循环里重复做除法和呼吸相位三角函数
+        val invW = 1f / w
+        val invH = 1f / h
+        val scatterX = now / 520f
+        val scatterY = now / 600f
+        val starX = t / 900f
+        val starY = t / 780f
+        val twinkleT = t / 240f
+        val holdX = now / 2200f
+        val holdY = now / 2500f
+        val holdTw = now / 1300f
+        val holdBreath = 0.93f + 0.07f * sin(now / 1800f)
+        val holdBase = 208f * holdBreath
+
         canvas.save()
         canvas.translate(0f, burnOffsetY)
 
@@ -604,8 +618,8 @@ class AodEffectView @JvmOverloads constructor(
                 targetX = projTmp[0]
                 targetY = projTmp[1]
                 depthBoost = 0.70f + 0.30f * projTmp[2]
-                p.tx = targetX / w
-                p.ty = targetY / h
+                p.tx = targetX * invW
+                p.ty = targetY * invH
             }
             var x: Float
             var y: Float
@@ -618,22 +632,22 @@ class AodEffectView @JvmOverloads constructor(
                     val k = easeInOut(prog)
                     val fx = p.fromX * w
                     val fy = p.fromY * h
-                    x = fx + (p.sx * w - fx) * k + sin(now / 520f + p.phase) * 6f * prog
-                    y = fy + (p.sy * h - fy) * k + cos(now / 600f + p.phase) * 4f * prog
+                    x = fx + (p.sx * w - fx) * k + sin(scatterX + p.phase) * 6f * prog
+                    y = fy + (p.sy * h - fy) * k + cos(scatterY + p.phase) * 4f * prog
                     alpha = (205 - 70 * prog).toInt()
                 }
                 // 1. 满天星
                 lyricMorphStart == 0L && t < starEnd -> {
-                    x = p.sx * w + sin(t / 900f + p.phase) * 24f
-                    y = p.sy * h + cos(t / 780f + p.phase) * 16f
-                    alpha = (105 + 100 * sin(t / 240f + p.phase * 3f)).toInt()
+                    x = p.sx * w + sin(starX + p.phase) * 24f
+                    y = p.sy * h + cos(starY + p.phase) * 16f
+                    alpha = (105 + 100 * sin(twinkleT + p.phase * 3f)).toInt()
                 }
                 // 2. 满天星 → 字形
                 lyricMorphStart == 0L && t < morphEnd -> {
                     val loc = (t - STAR_MS - p.delay).coerceIn(0L, MORPH_MS)
                     val k = easeInOut(loc.toFloat() / MORPH_MS)
-                    val sx = p.sx * w + sin(t / 900f + p.phase) * 24f
-                    val sy = p.sy * h + cos(t / 780f + p.phase) * 16f
+                    val sx = p.sx * w + sin(starX + p.phase) * 24f
+                    val sy = p.sy * h + cos(starY + p.phase) * 16f
                     x = sx + (targetX - sx) * k
                     y = sy + (targetY - sy) * k
                     alpha = (135 + 110 * k).toInt()
@@ -650,15 +664,14 @@ class AodEffectView @JvmOverloads constructor(
                 }
                 // 4. 常驻：字形轻微呼吸 + 微光闪动，不散开
                 else -> {
-                    x = targetX + sin(now / 2200f + p.phase) * 0.65f
-                    y = targetY + cos(now / 2500f + p.phase) * 0.65f
-                    val breath = 0.93f + 0.07f * sin(now / 1800f)
-                    val tw = sin(now / 1300f + p.phase * 1.63f)
-                    alpha = ((208 + 36 * tw) * breath * depthBoost).toInt()
+                    x = targetX + sin(holdX + p.phase) * 0.65f
+                    y = targetY + cos(holdY + p.phase) * 0.65f
+                    val tw = sin(holdTw + p.phase * 1.63f)
+                    alpha = ((holdBase + 36f * holdBreath * tw) * depthBoost).toInt()
                 }
             }
-            p.curX = x / w
-            p.curY = y / h
+            p.curX = x * invW
+            p.curY = y * invH
             addPoint(x, y, alpha)
         }
 
@@ -668,9 +681,11 @@ class AodEffectView @JvmOverloads constructor(
             if (prog >= 1f) {
                 fading.clear()
             } else {
+                val fadeX = now / 420f
+                val fadeY = now / 500f
                 fading.forEach { p ->
-                    val x = p.fromX * w + sin(now / 420f + p.phase) * 18f * prog
-                    val y = p.fromY * h + cos(now / 500f + p.phase) * 12f * prog
+                    val x = p.fromX * w + sin(fadeX + p.phase) * 18f * prog
+                    val y = p.fromY * h + cos(fadeY + p.phase) * 12f * prog
                     addPoint(x, y, (170 * (1f - prog)).toInt())
                 }
             }
@@ -723,7 +738,7 @@ class AodEffectView @JvmOverloads constructor(
             override fun run() {
                 if (lyricPoller == null) return
                 val prev = lyricSnap
-                val snap = runCatching { lyricSource?.snapshot() }.getOrNull()
+                val snap = try { lyricSource?.snapshot() } catch (_: Throwable) { null }
                 lyricSnap = snap
                 lyricDiagStr = lyricSource?.lastDiag ?: ""
                 if (snap?.current != prev?.current || snap?.next != prev?.next) {
@@ -734,7 +749,8 @@ class AodEffectView @JvmOverloads constructor(
                         }
                     }
                 }
-                if (lyricPoller != null) h.postDelayed(this, 250L)
+                // 无歌词时降低轮询频率，有歌词播放中才保持 250ms
+                if (lyricPoller != null) h.postDelayed(this, if (snap?.current.isNullOrBlank()) 600L else 250L)
             }
         }
         h.post(task)

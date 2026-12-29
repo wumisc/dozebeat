@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.DozeBeat" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#FF000000</item>
-        <item name="android:navigationBarColor">#FF000000</item>
-        <item name="android:windowBackground">#FF000000</item>
+    <style name="Theme.DozeBeat" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#FFF3F6FA</item>
+        <item name="android:navigationBarColor">#FFF3F6FA</item>
+        <item name="android:windowBackground">#FFF3F6FA</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

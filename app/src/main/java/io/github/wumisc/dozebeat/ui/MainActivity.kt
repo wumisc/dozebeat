@@ -1,5 +1,6 @@
 package io.github.wumisc.dozebeat.ui
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
@@ -27,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.List
@@ -42,7 +44,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -57,12 +64,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import io.github.wumisc.dozebeat.effect.AodAutoCapture
 import io.github.wumisc.dozebeat.effect.AodEffectView
 import io.github.wumisc.dozebeat.effect.EffectSettings
@@ -87,20 +96,132 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+@Immutable
+private data class AppColors(
+    val bg: Color,
+    val card: Color,
+    val cardAlt: Color,
+    val text: Color,
+    val sub: Color,
+    val section: Color,
+    val accent: Color,
+    val onAccent: Color,
+    val chipBg: Color,
+    val chipText: Color,
+    val outline: Color,
+    val previewTop: Color,
+    val previewBottom: Color,
+    val previewBorder: Color,
+    val green: Color,
+    val amber: Color,
+    val danger: Color,
+    val codeBg: Color,
+    val codeText: Color,
+    val resultText: Color,
+    val sliderTitle: Color,
+    val swatchBorder: Color,
+    val swatchSelected: Color,
+)
+
+private val DarkAppColors = AppColors(
+    bg = Color.Black,
+    card = Color(0xFF101218),
+    cardAlt = Color(0xFF0B0D12),
+    text = Color.White,
+    sub = Color(0xFF8E94A3),
+    section = Color(0xFFB8C0D0),
+    accent = Color(0xFF7FD8FF),
+    onAccent = Color(0xFF061018),
+    chipBg = Color(0xFF161922),
+    chipText = Color(0xFFDCE2EE),
+    outline = Color(0x22FFFFFF),
+    previewTop = Color(0xFF0A0D15),
+    previewBottom = Color.Black,
+    previewBorder = Color(0x1FFFFFFF),
+    green = Color(0xFF66E28A),
+    amber = Color(0xFFFFB74D),
+    danger = Color(0xFFE57373),
+    codeBg = Color(0xFF0B0D12),
+    codeText = Color(0xFFE0E0E0),
+    resultText = Color(0xFF80CBC4),
+    sliderTitle = Color(0xFFC7CEDD),
+    swatchBorder = Color(0x33FFFFFF),
+    swatchSelected = Color.White,
+)
+
+private val LightAppColors = AppColors(
+    bg = Color(0xFFF3F6FA),
+    card = Color.White,
+    cardAlt = Color(0xFFF7F9FC),
+    text = Color(0xFF12161D),
+    sub = Color(0xFF687180),
+    section = Color(0xFF3D4654),
+    accent = Color(0xFF0077A6),
+    onAccent = Color.White,
+    chipBg = Color(0xFFE8EEF5),
+    chipText = Color(0xFF26303D),
+    outline = Color(0x1F101820),
+    // 息屏预览始终是黑底，模拟真实 AOD 观感
+    previewTop = Color(0xFF0A0D15),
+    previewBottom = Color.Black,
+    previewBorder = Color(0x33000000),
+    green = Color(0xFF1B8A4B),
+    amber = Color(0xFFB26A00),
+    danger = Color(0xFFC62828),
+    codeBg = Color(0xFFF1F4F8),
+    codeText = Color(0xFF1E2530),
+    resultText = Color(0xFF00695C),
+    sliderTitle = Color(0xFF3D4654),
+    swatchBorder = Color(0x33000000),
+    swatchSelected = Color(0xFF12161D),
+)
+
+private val LocalAppColors = staticCompositionLocalOf { DarkAppColors }
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         LogCenter.purgeIfVersionChanged(this)
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    background = Color.Black,
-                    surface = Color(0xFF101218),
-                    primary = Color(0xFF7FD8FF),
-                ),
-            ) {
-                Surface(modifier = Modifier.fillMaxSize(), color = Color.Black) {
-                    DozeBeatApp()
+            val dark = isSystemInDarkTheme()
+            val c = if (dark) DarkAppColors else LightAppColors
+            val scheme = if (dark) {
+                darkColorScheme(
+                    background = c.bg,
+                    surface = c.card,
+                    surfaceVariant = c.chipBg,
+                    primary = c.accent,
+                    onPrimary = c.onAccent,
+                    onBackground = c.text,
+                    onSurface = c.text,
+                    onSurfaceVariant = c.sub,
+                    outline = c.outline,
+                )
+            } else {
+                lightColorScheme(
+                    background = c.bg,
+                    surface = c.card,
+                    surfaceVariant = c.chipBg,
+                    primary = c.accent,
+                    onPrimary = c.onAccent,
+                    onBackground = c.text,
+                    onSurface = c.text,
+                    onSurfaceVariant = c.sub,
+                    outline = c.outline,
+                )
+            }
+            val view = LocalView.current
+            SideEffect {
+                val window = (view.context as? Activity)?.window ?: return@SideEffect
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !dark
+                controller.isAppearanceLightNavigationBars = !dark
+            }
+            CompositionLocalProvider(LocalAppColors provides c) {
+                MaterialTheme(colorScheme = scheme) {
+                    Surface(modifier = Modifier.fillMaxSize(), color = c.bg) {
+                        DozeBeatApp(dark)
+                    }
                 }
             }
         }
@@ -123,8 +244,9 @@ private val EFFECT_COLORS = listOf(
 )
 
 @Composable
-private fun DozeBeatApp() {
+private fun DozeBeatApp(dark: Boolean) {
     val context = LocalContext.current
+    val c = LocalAppColors.current
     val scope = rememberCoroutineScope()
     val navState = rememberLiquidNavState(PAGES, initialIndex = 0)
 
@@ -159,8 +281,8 @@ private fun DozeBeatApp() {
 
     LiquidNavHost(
         state = navState,
-        skin = LiquidNavSkins.doze(),
-        background = Color.Black,
+        skin = if (dark) LiquidNavSkins.doze() else LiquidNavSkins.dozeLight(),
+        background = c.bg,
     ) { index ->
         when (index) {
             0 -> EffectPage(
@@ -283,6 +405,7 @@ private fun EffectPage(
     onReplay: () -> Unit,
 ) {
     val context = LocalContext.current
+    val c = LocalAppColors.current
     val scope = rememberCoroutineScope()
     var snapshotBusy by remember { mutableStateOf(false) }
     var imageBusy by remember { mutableStateOf(false) }
@@ -338,8 +461,8 @@ private fun EffectPage(
     val textMode = settings.preset.isBlank() && settings.imageData.isBlank()
 
     PageColumn {
-        Text("DozeBeat", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        Text("让息屏粒子随你而变", fontSize = 13.sp, color = Color(0xFF8E94A3))
+        Text("DozeBeat", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = c.text)
+        Text("让息屏粒子随你而变", fontSize = 13.sp, color = c.sub)
 
         // 实时预览
         Box(
@@ -347,8 +470,8 @@ private fun EffectPage(
                 .fillMaxWidth()
                 .height(210.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .background(Brush.verticalGradient(listOf(Color(0xFF0A0D15), Color.Black)))
-                .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(24.dp)),
+                .background(Brush.verticalGradient(listOf(c.previewTop, c.previewBottom)))
+                .border(1.dp, c.previewBorder, RoundedCornerShape(24.dp)),
             contentAlignment = Alignment.Center,
         ) {
             AndroidView(
@@ -398,7 +521,7 @@ private fun EffectPage(
                 else -> "自定义文字粒子 · 播放音乐时自动逐句显示歌词"
             },
             fontSize = 12.sp,
-            color = Color(0xFF8E94A3),
+            color = c.sub,
         )
 
         if (textMode) {
@@ -423,22 +546,23 @@ private fun EffectPage(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            EFFECT_COLORS.forEach { (c, name) ->
+            EFFECT_COLORS.forEach { (swatch, name) ->
+                val picked = swatch == settings.color
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(Color(c))
+                            .background(Color(swatch))
                             .border(
-                                width = if (c == settings.color) 3.dp else 1.dp,
-                                color = if (c == settings.color) Color.White else Color(0x33FFFFFF),
+                                width = if (picked) 3.dp else 1.dp,
+                                color = if (picked) c.swatchSelected else c.swatchBorder,
                                 shape = CircleShape,
                             )
-                            .clickable { onChange(settings.copy(color = c)) },
+                            .clickable { onChange(settings.copy(color = swatch)) },
                     )
                     Spacer(Modifier.height(4.dp))
-                    Text(name, fontSize = 10.sp, color = if (c == settings.color) Color.White else Color(0xFF8E94A3))
+                    Text(name, fontSize = 10.sp, color = if (picked) c.text else c.sub)
                 }
             }
         }
@@ -512,7 +636,7 @@ private fun EffectPage(
         Text(
             "「息屏截屏」= 系统真实截屏：按电源键息屏后自动截取整屏（系统时钟、日期、组件 + 粒子特效），保存到相册并可在返回应用后分享；点上面的按钮可取消等待。",
             fontSize = 12.sp,
-            color = Color(0xFF8E94A3),
+            color = c.sub,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             OutlinedButton(
@@ -588,7 +712,7 @@ private fun EffectPage(
                 Text("分享上次息屏截屏")
             }
         }
-        Text("修改会自动同步到息屏，无需手动下发；亮屏时不会显示，息屏后生效。", fontSize = 12.sp, color = Color(0xFF8E94A3))
+        Text("修改会自动同步到息屏，无需手动下发；亮屏时不会显示，息屏后生效。", fontSize = 12.sp, color = c.sub)
     }
 }
 
@@ -601,6 +725,7 @@ private fun AodPage(
     onResetIntro: () -> Unit,
 ) {
     val context = LocalContext.current
+    val c = LocalAppColors.current
     var lyricAccessOn by remember { mutableStateOf(LyricAccessService.isEnabled(context)) }
     LaunchedEffect(Unit) {
         while (isActive) {
@@ -616,27 +741,27 @@ private fun AodPage(
     }
 
     PageColumn {
-        Text("息屏显示", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("息屏显示", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = c.text)
 
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101218))) {
+        Card(colors = CardDefaults.cardColors(containerColor = c.card)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(9.dp).clip(CircleShape)
-                            .background(if (active) Color(0xFF66E28A) else Color(0xFFFFB74D)),
+                            .background(if (active) c.green else c.amber),
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
                         if (active) "息屏特效服务运行中" else "等待模块启用或重启宿主",
                         fontSize = 15.sp,
-                        color = Color.White,
+                        color = c.text,
                     )
                 }
                 Text(
                     if (active) "框架已连接，息屏时会自动显示粒子效果"
                     else "请在 LSPosed 中启用 DozeBeat 并勾选 SystemUI 与息屏应用",
                     fontSize = 12.sp,
-                    color = Color(0xFF8E94A3),
+                    color = c.sub,
                 )
                 StatusRow(
                     "当前效果",
@@ -682,42 +807,42 @@ private fun AodPage(
             )
         }
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF101218)),
+            colors = CardDefaults.cardColors(containerColor = c.card),
             modifier = Modifier.clickable {
                 runCatching { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
             },
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("歌词读取权限", fontSize = 15.sp, color = Color.White, modifier = Modifier.weight(1f))
+                    Text("歌词读取权限", fontSize = 15.sp, color = c.text, modifier = Modifier.weight(1f))
                     Text(
                         if (lyricAccessOn) "已开启" else "去开启",
                         fontSize = 13.sp,
-                        color = if (lyricAccessOn) Color(0xFF66E28A) else Color(0xFF7FD8FF),
+                        color = if (lyricAccessOn) c.green else c.accent,
                     )
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "多数播放器不把歌词写进系统媒体信息；开启通知使用权后可读取播放器会话，缺歌词时自动按歌名匹配。",
                     fontSize = 12.sp,
-                    color = Color(0xFF8E94A3),
+                    color = c.sub,
                 )
             }
         }
 
         SectionTitle("息屏行为")
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101218))) {
+        Card(colors = CardDefaults.cardColors(containerColor = c.card)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("安全显示规则", fontSize = 14.sp, color = Color.White)
+                Text("安全显示规则", fontSize = 14.sp, color = c.text)
                 Text(
                     "只在息屏 AOD 显示；亮屏、锁屏界面、通知到达时自动隐藏，不会遮挡状态栏。",
                     fontSize = 12.sp,
-                    color = Color(0xFF8E94A3),
+                    color = c.sub,
                 )
                 Text(
                     "聚合动画只保留第一次：每个效果首次散开聚形后一直保持该形态，之后息屏直接显示成品。",
                     fontSize = 12.sp,
-                    color = Color(0xFF8E94A3),
+                    color = c.sub,
                 )
             }
         }
@@ -727,7 +852,7 @@ private fun AodPage(
         Text(
             "如果希望当前就重新播放，请到「特效」页点「重播聚合动画」。",
             fontSize = 12.sp,
-            color = Color(0xFF8E94A3),
+            color = c.sub,
         )
     }
 }
@@ -749,6 +874,7 @@ private fun SettingsPage(
     onRestartAod: () -> Unit,
 ) {
     val context = LocalContext.current
+    val c = LocalAppColors.current
     val version = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -757,14 +883,14 @@ private fun SettingsPage(
     var devOpen by remember { mutableStateOf(false) }
 
     PageColumn {
-        Text("设置", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("设置", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = c.text)
 
         SectionTitle("关于")
-        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101218))) {
+        Card(colors = CardDefaults.cardColors(containerColor = c.card)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("DozeBeat", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                Text("版本 $version", fontSize = 12.sp, color = Color(0xFF8E94A3))
-                Text("基于 LSPosed 的息屏 AOD 粒子特效模块，支持经典 3D 特效、图片粒子和歌词粒子。", fontSize = 12.sp, color = Color(0xFF8E94A3))
+                Text("DozeBeat", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = c.text)
+                Text("版本 $version", fontSize = 12.sp, color = c.sub)
+                Text("基于 LSPosed 的息屏 AOD 粒子特效模块，支持经典 3D 特效、图片粒子和歌词粒子。", fontSize = 12.sp, color = c.sub)
             }
         }
 
@@ -780,14 +906,14 @@ private fun SettingsPage(
         OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onRestartAod) {
             Text("重启 万象息屏（com.miui.aod）")
         }
-        Text("需要 root；SystemUI 会自动拉起，屏幕可能闪一下；万象息屏未运行时无需重启。", fontSize = 12.sp, color = Color(0xFF8E94A3))
+        Text("需要 root；SystemUI 会自动拉起，屏幕可能闪一下；万象息屏未运行时无需重启。", fontSize = 12.sp, color = c.sub)
 
         SectionTitle("高级")
         OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { devOpen = !devOpen }) {
             Text(if (devOpen) "收起开发者选项" else "展开开发者选项")
         }
         if (devOpen) {
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101218))) {
+            Card(colors = CardDefaults.cardColors(containerColor = c.card)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatusRow("libxposed", if (bridge.connected) "${bridge.framework} · API ${bridge.apiVersion}" else "未连接", bridge.connected)
                     StatusRow("作用域", bridge.scope.joinToString(", ").ifEmpty { "未读取到" }, bridge.scope.isNotEmpty())
@@ -811,16 +937,16 @@ private fun SettingsPage(
                 Text("立即清除息屏特效层")
             }
             reloadResult?.let {
-                Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF80CBC4))
+                Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = c.resultText)
             }
             probeSummary?.let {
-                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF0B0D12))) {
+                Card(colors = CardDefaults.cardColors(containerColor = c.cardAlt)) {
                     Text(
                         it,
                         modifier = Modifier.padding(12.dp),
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
-                        color = Color(0xFFE0E0E0),
+                        color = c.codeText,
                     )
                 }
             }
@@ -830,19 +956,20 @@ private fun SettingsPage(
 
 @Composable
 private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val c = LocalAppColors.current
     Surface(
         shape = RoundedCornerShape(50),
-        color = if (selected) Color(0xFF7FD8FF) else Color(0xFF161922),
+        color = if (selected) c.accent else c.chipBg,
         border = androidx.compose.foundation.BorderStroke(
             1.dp,
-            if (selected) Color.Transparent else Color(0x22FFFFFF),
+            if (selected) Color.Transparent else c.outline,
         ),
         modifier = Modifier.clip(RoundedCornerShape(50)).clickable(onClick = onClick),
     ) {
         Text(
             label,
             fontSize = 13.sp,
-            color = if (selected) Color(0xFF061018) else Color(0xFFDCE2EE),
+            color = if (selected) c.onAccent else c.chipText,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
         )
@@ -851,20 +978,21 @@ private fun ChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun SectionTitle(text: String) {
-    Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFB8C0D0))
+    Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = LocalAppColors.current.section)
 }
 
 @Composable
 private fun SwitchRow(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101218))) {
+    val c = LocalAppColors.current
+    Card(colors = CardDefaults.cardColors(containerColor = c.card)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 15.sp, color = Color.White)
+                Text(title, fontSize = 15.sp, color = c.text)
                 Spacer(Modifier.height(2.dp))
-                Text(desc, fontSize = 12.sp, color = Color(0xFF8E94A3))
+                Text(desc, fontSize = 12.sp, color = c.sub)
             }
             Spacer(Modifier.width(10.dp))
             Switch(checked = checked, onCheckedChange = onChange)
@@ -880,14 +1008,15 @@ private fun AppSlider(
     format: (Float) -> String,
     onChange: (Float) -> Unit,
 ) {
+    val c = LocalAppColors.current
     val clamped = value.coerceIn(range.start, range.endInclusive)
     var dragging by remember { mutableStateOf(false) }
     var local by remember { mutableFloatStateOf(clamped) }
     val shown = if (dragging) local else clamped
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, fontSize = 13.sp, color = Color(0xFFC7CEDD), modifier = Modifier.weight(1f))
-            Text(format(shown), fontSize = 12.sp, color = Color(0xFF7FD8FF))
+            Text(title, fontSize = 13.sp, color = c.sliderTitle, modifier = Modifier.weight(1f))
+            Text(format(shown), fontSize = 12.sp, color = c.accent)
         }
         Slider(
             value = shown,
@@ -918,12 +1047,13 @@ private fun PageColumn(content: @Composable androidx.compose.foundation.layout.C
 
 @Composable
 private fun StatusRow(label: String, value: String, good: Boolean) {
+    val c = LocalAppColors.current
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, fontSize = 13.sp, color = Color(0xFF8E94A3))
+        Text(label, fontSize = 13.sp, color = c.sub)
         Text(
             value,
             fontSize = 13.sp,
-            color = if (good) Color(0xFF81C784) else Color(0xFFE57373),
+            color = if (good) c.green else c.danger,
             modifier = Modifier.padding(start = 12.dp),
         )
     }

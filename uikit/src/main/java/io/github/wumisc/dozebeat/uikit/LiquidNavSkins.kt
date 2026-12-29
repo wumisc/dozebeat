@@ -38,4 +38,20 @@ object LiquidNavSkins {
             refractionAmount = 26.dp,
         ),
     )
+
+    /** 浅色模式：白玻璃 + 深色图标，适配 App 日间主题。 */
+    fun dozeLight(
+        labels: Boolean = true,
+    ): LiquidNavSkin = LiquidNavSkin.Custom(
+        LiquidNavStyle.Default.copy(
+            background = Color(0xFFF3F6FA),
+            tint = Color(0xE6FFFFFF),
+            contentColor = Color(0xFF12161D),
+            accent = Color(0xFF0077A6),
+            barHeight = 58.dp,
+            blurRadius = 18.dp,
+            refractionHeight = 20.dp,
+            refractionAmount = 22.dp,
+        ),
+    )
 }
