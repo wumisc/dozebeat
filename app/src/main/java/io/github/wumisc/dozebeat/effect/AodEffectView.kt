@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 47
+        const val BUILD_TAG = 48
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -554,15 +554,20 @@ class AodEffectView @JvmOverloads constructor(
                         lyricMode = lyricActive && lyricEnabled)
             }
         } else if (particles.isEmpty()) {
-            val instant = introInstant
-            if (!instant && introKey.isNotBlank()) {
-                runCatching { System.setProperty(PROP_INTRO_KEY, introKey) }
-            }
-            when {
-                usePreset -> morphToPreset(intro = true, instant = instant)
-                useImage -> morphToImage(intro = true, instant = instant)
-                else -> morphTo(displayText(), intro = true, instant = instant,
-                        lyricMode = lyricActive && lyricEnabled)
+            val targetNow = if (usePreset || useImage) "" else displayText()
+            val alreadyTriedEmpty = !usePreset && !useImage &&
+                    builtText == targetNow && builtWidth == width && builtHeight == height
+            if (!alreadyTriedEmpty) {
+                val instant = introInstant
+                if (!instant && introKey.isNotBlank()) {
+                    runCatching { System.setProperty(PROP_INTRO_KEY, introKey) }
+                }
+                when {
+                    usePreset -> morphToPreset(intro = true, instant = instant)
+                    useImage -> morphToImage(intro = true, instant = instant)
+                    else -> morphTo(displayText(), intro = true, instant = instant,
+                            lyricMode = lyricActive && lyricEnabled)
+                }
             }
         }
 
@@ -849,7 +854,14 @@ class AodEffectView @JvmOverloads constructor(
         val h = height
         if (w <= 0 || h <= 0) return
         val pts = sampleGlyphs(newText, w, h, lyricMode)
-        if (pts.isEmpty()) return
+        if (pts.isEmpty()) {
+            // 纯空白/纯符号/表情等采样不到点：标记已尝试，避免每帧重复采样把主线程卡住
+            builtText = newText
+            builtWidth = w
+            builtHeight = h
+            builtDensity = density
+            return
+        }
         applyTargets(pts, newText, intro, lyricMorph = !intro, quiet = quiet, instant = instant)
     }
 
@@ -1076,12 +1088,15 @@ class AodEffectView @JvmOverloads constructor(
 
         val maxPts = (density * 1.4f).toInt().coerceIn(380, 1300)
         var pts: List<Pair<Float, Float>> = emptyList()
-        // 复用采样位图与行缓存，避免每次换句分配 1MB+ 位图触发 GC 卡顿
+        // 固定大小的采样位图：单行/双行、长句/短句复用同一张，换句时不再反复分配回收 1MB 位图
+        val fixedTop = (h * 0.38f).toInt()
+        val fixedBottom = (h * 0.68f).toInt().coerceAtLeast(fixedTop + 1)
+        val fixedH = fixedBottom - fixedTop
         var bmp = glyphBmp
-        if (bmp == null || bmp.isRecycled || bmp.width != w || bmp.height != bandH) {
+        if (bmp == null || bmp.isRecycled || bmp.width != w || bmp.height != fixedH) {
             runCatching { bmp?.recycle() }
-            bmp = runCatching { Bitmap.createBitmap(w, bandH, Bitmap.Config.RGB_565) }
-                .getOrElse { Bitmap.createBitmap(w, bandH, Bitmap.Config.ARGB_8888) }
+            bmp = runCatching { Bitmap.createBitmap(w, fixedH, Bitmap.Config.RGB_565) }
+                .getOrElse { Bitmap.createBitmap(w, fixedH, Bitmap.Config.ARGB_8888) }
             glyphBmp = bmp
         }
         if (sampleRow.size != w) sampleRow = IntArray(w)
@@ -1092,12 +1107,14 @@ class AodEffectView @JvmOverloads constructor(
         maskPaint.alpha = 255
         maskPaint.textSize = size
         for (i in lines.indices) {
-            c.drawText(lines[i], w / 2f, baselines[i] - bandTop, maskPaint)
+            c.drawText(lines[i], w / 2f, baselines[i] - fixedTop, maskPaint)
         }
+        val localTop = (bandTop - fixedTop).coerceIn(0, fixedH - 1)
+        val localBottom = (bandBottom - fixedTop).coerceIn(localTop + 1, fixedH)
 
         var grid = 2
         while (grid <= 14) {
-            pts = sampleBand(bmp, w, bandH, grid, bandTop, h)
+            pts = sampleBand(bmp, w, localTop, localBottom, grid, bandTop, h)
             if (pts.size <= maxPts) break
             grid++
         }
@@ -1111,15 +1128,16 @@ class AodEffectView @JvmOverloads constructor(
     private fun sampleBand(
         bmp: Bitmap,
         w: Int,
-        bandH: Int,
+        srcTop: Int,
+        srcBottom: Int,
         grid: Int,
         bandTop: Int,
         screenH: Int,
     ): List<Pair<Float, Float>> {
         val out = ArrayList<Pair<Float, Float>>(2048)
         val row = sampleRow
-        var y = 0
-        while (y < bandH) {
+        var y = srcTop
+        while (y < srcBottom) {
             bmp.getPixels(row, 0, w, 0, y, w, 1)
             var x = 0
             while (x < w) {
@@ -1128,7 +1146,7 @@ class AodEffectView @JvmOverloads constructor(
                 val g = (px shr 8) and 0xFF
                 val b = px and 0xFF
                 if (r + g + b > 165) {
-                    out.add(x.toFloat() / w to (bandTop + y).toFloat() / screenH)
+                    out.add(x.toFloat() / w to (bandTop + y - srcTop).toFloat() / screenH)
                 }
                 x += grid
             }

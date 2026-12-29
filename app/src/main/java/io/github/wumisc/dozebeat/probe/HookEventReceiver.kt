@@ -3,6 +3,7 @@ package io.github.wumisc.dozebeat.probe
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import io.github.wumisc.dozebeat.service.HostRegistry
 import org.json.JSONObject
 import java.io.File
 
@@ -36,6 +37,12 @@ class HookEventReceiver : BroadcastReceiver() {
                 file.renameTo(bak)
             }
             file.appendText(obj.toString() + "\n")
+            if (event == "pong") {
+                val proc = intent.getStringExtra("process") ?: ""
+                val pid = Regex("""pid=(\d+)""").find(detail)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
+                val uid = Regex("""uid=(\d+)""").find(detail)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
+                if (proc.isNotBlank()) HostRegistry.record(context, proc, pid, uid)
+            }
         } catch (_: Throwable) {
             // 探针事件丢失不影响任何功能
         }

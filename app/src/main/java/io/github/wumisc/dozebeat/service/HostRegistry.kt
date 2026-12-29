@@ -62,6 +62,14 @@ object HostRegistry {
 
     fun labels(): List<String> = entries.map { it.label() }
 
+    /** 收到宿主 pong 时刷新回执（避免旧 pid 一直留在日志里） */
+    fun record(context: Context, pkg: String, pid: Int, uid: Int) {
+        if (pkg.isBlank()) return
+        val entry = Entry(pkg, pid, uid, System.currentTimeMillis())
+        entries = (entries.filterNot { it.pkg == pkg } + entry).takeLast(8)
+        save(context, entries)
+    }
+
     fun clear(context: Context) {
         entries = emptyList()
         save(context, entries)

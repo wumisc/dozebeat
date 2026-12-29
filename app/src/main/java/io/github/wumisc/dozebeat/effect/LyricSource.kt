@@ -34,6 +34,8 @@ class LyricSource(private val context: Context) {
 
     private var lines: List<Line> = emptyList()
     private var trackKey = ""
+    private var pushedDecodedTs = -1L
+    private var pushedDecodedRaw: String? = null
     private var lastPollAt = 0L
     private var cached: Snapshot? = null
 
@@ -125,9 +127,16 @@ class LyricSource(private val context: Context) {
         if (parts.size >= 6 && parts[4].isNotBlank()) {
             val maxAge = 15 * 60_000L
             if (age > maxAge) return null
-            val raw = runCatching {
-                String(Base64.decode(parts[4], Base64.NO_WRAP), Charsets.UTF_8)
-            }.getOrNull()
+            val raw = if (pushedDecodedTs == ts && pushedDecodedRaw != null) {
+                pushedDecodedRaw
+            } else {
+                runCatching {
+                    String(Base64.decode(parts[4], Base64.NO_WRAP), Charsets.UTF_8)
+                }.getOrNull()?.also {
+                    pushedDecodedTs = ts
+                    pushedDecodedRaw = it
+                }
+            }
             val pos0 = parts[5].toLongOrNull() ?: 0L
             if (!raw.isNullOrBlank()) {
                 val parsed = ensureLines("pushed|" + title + "|" + raw.length, raw)

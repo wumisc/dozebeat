@@ -29,12 +29,8 @@ object LogCenter {
             val ver = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: ""
             val prefs = context.getSharedPreferences("log_meta", Context.MODE_PRIVATE)
             if (prefs.getString("version", null) == ver) return
-            listOf(
-                io.github.wumisc.dozebeat.probe.HookEventReceiver.EVENTS_FILE,
-                io.github.wumisc.dozebeat.probe.HookEventReceiver.EVENTS_FILE + ".1",
-            ).forEach { name ->
-                runCatching { java.io.File(context.filesDir, name).delete() }
-            }
+            // 不再删除旧事件：升级后清空会导致打开 App 还没息屏时日志显示“无事件”，
+            // 容易被误判成模块没注入；文件本身有 256KB 轮转上限。
             prefs.edit().putString("version", ver).apply()
         }
     }

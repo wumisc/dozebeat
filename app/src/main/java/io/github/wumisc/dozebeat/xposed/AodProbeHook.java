@@ -54,6 +54,7 @@ public final class AodProbeHook {
     private static final String SYSTEMUI = "com.android.systemui";
     private static final String CONFIG_ACTION = "io.github.wumisc.dozebeat.CONFIG";
     private static final String LYRIC_ACTION = "io.github.wumisc.dozebeat.LYRIC";
+    private static final String PING_ACTION = "io.github.wumisc.dozebeat.PING";
     private static final String HELLO_ACTION = "io.github.wumisc.dozebeat.HELLO";
     private static final String HIDE_ACTION = "io.github.wumisc.dozebeat.HIDE";
     private static final String APP_PACKAGE = "io.github.wumisc.dozebeat";
@@ -1418,11 +1419,20 @@ public final class AodProbeHook {
             IntentFilter filter = new IntentFilter(CONFIG_ACTION);
             filter.addAction(HIDE_ACTION);
             filter.addAction(LYRIC_ACTION);
+            filter.addAction(PING_ACTION);
             final int gen2 = myGen();
             ctx.getApplicationContext().registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent intent) {
                     if (gen2 != myGen()) return;
+                    if (PING_ACTION.equals(intent.getAction())) {
+                        String info = "tag=" + AodEffectView.BUILD_TAG
+                                + " pid=" + android.os.Process.myPid()
+                                + " uid=" + android.os.Process.myUid();
+                        HookReport.log(sModule, "pong", info);
+                        HookReport.report(c.getApplicationContext(), sPkg, "pong", info);
+                        return;
+                    }
                     if (LYRIC_ACTION.equals(intent.getAction())) {
                         String lc = intent.getStringExtra("cur");
                         String ln = intent.getStringExtra("next");

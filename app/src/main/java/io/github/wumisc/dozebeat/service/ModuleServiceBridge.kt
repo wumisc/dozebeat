@@ -147,6 +147,17 @@ object ModuleServiceBridge {
      * 同时发一条配置广播，让已经挂上的测试层立刻按新颜色重绘；
      * 广播只是"立即生效"的快捷方式，真正的代码替换仍走 hotReloadModule。
      */
+    /** 探测宿主进程里模块是否在线（宿主会回一条 pong 事件并刷新注入回执） */
+    fun pingHosts(context: Context) {
+        for (pkg in HOSTS) {
+            try {
+                val i = android.content.Intent("io.github.wumisc.dozebeat.PING").setPackage(pkg)
+                context.sendBroadcast(i)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     /** 只推送配置广播（不触发代码热重载），用于 App 内滑杆/开关实时同步到息屏层 */
     fun pushConfig(context: Context, extras: Bundle) {
         for (pkg in HOSTS) {

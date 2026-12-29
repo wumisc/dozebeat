@@ -139,6 +139,8 @@ private fun DozeBeatApp() {
     var probeRunning by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        delay(350)
+        ModuleServiceBridge.pingHosts(context)
         rootAvailable = withContext(Dispatchers.IO) { RootBridge.available() }
         while (isActive) {
             bridge = ModuleServiceBridge.snapshot()
@@ -194,12 +196,16 @@ private fun DozeBeatApp() {
                 probeSummary = probeSummary,
                 probeFile = probeFile,
                 onCopyLog = {
-                    val ok = LogCenter.copy(context, LogCenter.build(context))
-                    Toast.makeText(
-                        context,
-                        if (ok) "日志已复制，可直接粘贴发送" else "复制失败，请检查剪贴板权限",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                    scope.launch {
+                        ModuleServiceBridge.pingHosts(context)
+                        delay(450)
+                        val ok = LogCenter.copy(context, LogCenter.build(context))
+                        Toast.makeText(
+                            context,
+                            if (ok) "日志已复制，可直接粘贴发送" else "复制失败，请检查剪贴板权限",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
                 },
                 onRunProbe = {
                     probeRunning = true
