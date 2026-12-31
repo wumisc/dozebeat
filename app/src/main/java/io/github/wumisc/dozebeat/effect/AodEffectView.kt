@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 50
+        const val BUILD_TAG = 51
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
