@@ -516,6 +516,7 @@ private fun EffectPage(
         }
         Text(
             when {
+                settings.preset == ShapePresets.FIREWORKS -> "粒子烟花秀 · 升空拖尾、爆裂、余烬下坠循环播放"
                 settings.preset.isNotBlank() -> "${ShapePresets.label(settings.preset)} · 3D 旋转动效，首次散开聚合后一直保持"
                 settings.imageData.isNotBlank() -> "图片轮廓粒子 · 首次散开聚合后一直保持"
                 else -> "自定义文字粒子 · 播放音乐时自动逐句显示歌词"
@@ -591,7 +592,7 @@ private fun EffectPage(
         )
         if (settings.preset.isNotBlank()) {
             AppSlider(
-                title = "3D 旋转速度",
+                title = if (settings.preset == ShapePresets.FIREWORKS) "烟花播放速度" else "3D 旋转速度",
                 value = settings.spinSpeed,
                 range = 0.3f..1.8f,
                 format = { String.format(Locale.US, "%.1fx", it) },

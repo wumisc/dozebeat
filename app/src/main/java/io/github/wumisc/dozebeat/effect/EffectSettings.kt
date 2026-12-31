@@ -11,7 +11,7 @@ import android.os.Bundle
  */
 data class EffectSettings(
     val mode: String = MODE_TEXT,
-    val text: String = "DozeBeat",
+    val text: String = DEFAULT_TEXT,
     val signature: String = "",
     val color: Int = 0xFF00E5FF.toInt(),
     val density: Int = 600,
@@ -54,6 +54,8 @@ data class EffectSettings(
     }
 
     companion object {
+        const val DEFAULT_TEXT = "新年快乐"
+
         const val MODE_LINE = "line"
         const val MODE_TEXT = "text"
         const val MODE_BURST = "burst"
@@ -80,7 +82,11 @@ data class EffectSettings(
             val p = context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
             return EffectSettings(
                 mode = p.getString(KEY_MODE, MODE_TEXT) ?: MODE_TEXT,
-                text = p.getString(KEY_TEXT, "DozeBeat") ?: "DozeBeat",
+                // 老版本默认文字是 DozeBeat：升级时迁移成新的默认“新年快乐”
+                text = run {
+                    val saved = p.getString(KEY_TEXT, DEFAULT_TEXT) ?: DEFAULT_TEXT
+                    if (saved.isBlank() || saved == "DozeBeat") DEFAULT_TEXT else saved
+                },
                 signature = p.getString(KEY_SIGNATURE, "") ?: "",
                 color = p.getInt(KEY_COLOR, 0xFF00E5FF.toInt()),
                 density = p.getInt(KEY_DENSITY, 600),
@@ -106,7 +112,6 @@ data class EffectSettings(
                 .putInt(KEY_DENSITY, s.density)
                 .putBoolean(KEY_ENABLED, s.enabled)
                 .putBoolean(KEY_AOD_BURST, s.aodBurst)
-                .putBoolean(KEY_ENABLED, s.enabled)
                 .putBoolean(KEY_LYRIC, s.lyricEnabled)
                 .putString(KEY_IMAGE_DATA, s.imageData)
                 .putFloat(KEY_IMAGE_ASPECT, s.imageAspect)

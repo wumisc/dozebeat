@@ -35,7 +35,7 @@ class AodEffectView @JvmOverloads constructor(
 
     companion object {
         const val TAG_MARK = "dozebeat_layer"
-        const val BUILD_TAG = 49
+        const val BUILD_TAG = 50
 
         @Volatile
         private var traceSink: java.util.function.Consumer<String>? = null
@@ -131,7 +131,7 @@ class AodEffectView @JvmOverloads constructor(
     private var builtDensity = 0
 
     private var mode = EffectSettings.MODE_TEXT
-    private var userText = "DozeBeat"
+    private var userText = EffectSettings.DEFAULT_TEXT
     private var signature = ""
     private var color = 0xFF00E5FF.toInt()
     private var density = 600
@@ -169,6 +169,7 @@ class AodEffectView @JvmOverloads constructor(
     private var pfHalf = 100f
     private var pfCx = 0f
     private var pfCy = 0f
+    private val fireworks = FireworksShow()
 
     private var animStart = 0L
     private var lyricMorphStart = 0L
@@ -228,8 +229,9 @@ class AodEffectView @JvmOverloads constructor(
             return
         }
         removeCallbacks(ticker)
-        nextTickAt = SystemClock.elapsedRealtime() + FRAME_MS
-        postDelayed(ticker, FRAME_MS)
+        val first = if (usePreset) PRESET_FRAME_MS else FRAME_MS
+        nextTickAt = SystemClock.elapsedRealtime() + first
+        postDelayed(ticker, first)
     }
 
     private fun invalidateDirty() {
@@ -241,6 +243,8 @@ class AodEffectView @JvmOverloads constructor(
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return null
+        // 烟花秀覆盖整个屏幕，需要整屏清屏
+        if (usePreset && presetKey == ShapePresets.FIREWORKS) return null
         val age = SystemClock.elapsedRealtime() - animStart
         // 满天星、聚字、循环散开阶段粒子铺满全屏，需要整屏清；成形后只重绘文字/签名带
         if (age < STAR_MS + MORPH_MS + 100L) return null
@@ -327,7 +331,7 @@ class AodEffectView @JvmOverloads constructor(
 
     fun apply(settings: EffectSettings) {
         val modeChanged = mode != settings.mode
-        val newText = settings.text.ifBlank { "DozeBeat" }
+        val newText = settings.text.ifBlank { EffectSettings.DEFAULT_TEXT }
         val textChanged = userText != newText
         val densityChanged = settings.density != builtDensity
         val newImageData = settings.imageData ?: ""
@@ -346,12 +350,20 @@ class AodEffectView @JvmOverloads constructor(
         imageAspect = newImageAspect
         presetKey = newPreset
         usePreset = newPreset.isNotBlank()
-        val presetRebuild = usePreset && (presetChanged || densityChanged || presetPoints.isEmpty())
+        val isFireworks = usePreset && newPreset == ShapePresets.FIREWORKS
+        val presetRebuild = usePreset && !isFireworks && (presetChanged || densityChanged || presetPoints.isEmpty())
         presetPoints = when {
-            !usePreset -> emptyList()
+            !usePreset || isFireworks -> emptyList()
             presetRebuild -> ShapePresets.build(newPreset, density)
             else -> presetPoints
         }
+        val oldParticleSize = particleSizeScale
+        val oldBrightness = brightnessScale
+        particleSizeScale = settings.particleSize.coerceIn(0.7f, 1.4f)
+        brightnessScale = settings.brightness.coerceIn(0.6f, 1.1f)
+        spinSpeedScale = settings.spinSpeed.coerceIn(0.3f, 1.8f)
+        if (particleSizeScale != oldParticleSize) applyStrokeWidths(width)
+        if (isFireworks) fireworks.configure(color, density, particleSizeScale, brightnessScale)
         useImage = !usePreset && newImageData.isNotBlank()
         aodBurst = settings.aodBurst
         loopBurst = false
@@ -433,8 +445,9 @@ class AodEffectView @JvmOverloads constructor(
         if (running || animationPaused) return
         running = true
         setLayerType(android.view.View.LAYER_TYPE_NONE, null)
-        nextTickAt = SystemClock.elapsedRealtime() + FRAME_MS
-        postDelayed(ticker, FRAME_MS)
+        val first = if (usePreset) PRESET_FRAME_MS else FRAME_MS
+        nextTickAt = SystemClock.elapsedRealtime() + first
+        postDelayed(ticker, first)
     }
 
     override fun onAttachedToWindow() {
@@ -536,6 +549,14 @@ class AodEffectView @JvmOverloads constructor(
         }
 
         if (width <= 0 || height <= 0) return
+
+        // 烟花秀使用独立的时间线（升空→爆裂→余烬），不走普通 3D 点云投影
+        if (usePreset && presetKey == ShapePresets.FIREWORKS) {
+            pendingRestart = false
+            val elapsed = (SystemClock.elapsedRealtime() - animStart).coerceAtLeast(0L) / 1000f
+            fireworks.draw(canvas, width.toFloat(), height.toFloat(), elapsed * spinSpeedScale, snapshotMode)
+            return
+        }
 
         // 先按当前状态完成入场/重启，再同步歌词，避免首帧歌词刚建好又被 presetText（用户文字）覆盖
         if (pendingRestart) {

@@ -37,7 +37,7 @@ public final class ProbeConfig {
     private static volatile boolean sEnabled = true;
     private static volatile int sThicknessDp = 1;
     private static volatile String sMode = "text";
-    private static volatile String sText = "DozeBeat";
+    private static volatile String sText = "新年快乐";
     private static volatile String sSignature = "";
     private static volatile int sDensity = 600;
     private static volatile long sBurstSeq = 0L;
@@ -54,7 +54,7 @@ public final class ProbeConfig {
 
     /**
      * 配置也要跨 classloader 世代活着。
-     * 新世代静态字段是默认值，若不回填，App 下发的文字会退回 "DozeBeat"（日志里就是这么丢的）。
+     * 新世代静态字段是默认值，若不回填，App 下发的文字会退回默认文字（日志里就是这么丢的）。
      */
     private static volatile boolean sRestored = false;
 
